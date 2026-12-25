@@ -3,6 +3,10 @@ import {
   findPreconTimerByToken,
   preconTimerSnapshot
 } from '@/lib/precon-timer-server'
+import {
+  findPreconTournament,
+  preconPublicEventFromDoc
+} from '@/lib/precon-tournament-server'
 
 export const runtime = 'nodejs'
 
@@ -19,9 +23,13 @@ export async function GET(_request: Request, context: Ctx) {
         { status: 404, headers: { 'Cache-Control': 'no-store' } }
       )
     }
-    return NextResponse.json(preconTimerSnapshot(doc), {
-      headers: { 'Cache-Control': 'no-store' }
-    })
+    const event = preconPublicEventFromDoc(
+      await findPreconTournament(doc.storeId)
+    )
+    return NextResponse.json(
+      { ...preconTimerSnapshot(doc), event },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
   } catch {
     return NextResponse.json(
       { error: 'No se pudo leer el reloj.' },

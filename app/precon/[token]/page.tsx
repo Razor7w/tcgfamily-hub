@@ -11,8 +11,8 @@ export async function generateMetadata({
 }: PageProps): Promise<Metadata> {
   const { token } = await params
   return buildPageMetadata({
-    title: 'Reloj de la ronda',
-    description: 'Cuenta regresiva en vivo de la ronda de precon.',
+    title: 'Precon',
+    description: 'Reloj de la ronda y vidas de tu mesa.',
     path: `/precon/${token}`,
     noIndex: true
   })

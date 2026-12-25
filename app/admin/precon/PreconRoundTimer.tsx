@@ -116,8 +116,8 @@ export default function PreconRoundTimer({ round }: { round: number | null }) {
         <Stack spacing={1} sx={{ minWidth: 0 }}>
           <Typography sx={{ fontWeight: 800 }}>Reloj de la ronda</Typography>
           <Typography variant="body2" color="text.secondary">
-            Escribe los minutos y pulsa iniciar. La página pública muestra la
-            misma cuenta regresiva.
+            Escribe los minutos y pulsa iniciar. En el enlace público cada mesa
+            elige su número y lleva las vidas de la partida.
           </Typography>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
             <TextField
