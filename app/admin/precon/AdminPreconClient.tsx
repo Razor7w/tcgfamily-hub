@@ -32,6 +32,7 @@ import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import Typography from '@mui/material/Typography'
 import { alpha } from '@mui/material/styles'
 import { AdminStorePageHeading } from '@/components/admin/AdminStorePageHeading'
+import PreconRaffle from '@/admin/precon/PreconRaffle'
 import PreconRoundTimer from '@/admin/precon/PreconRoundTimer'
 import {
   PRECON_DEFAULT_SETTINGS,
@@ -741,6 +742,8 @@ export default function AdminPreconClient() {
                 spacing={1}
                 alignItems="center"
                 justifyContent="space-between"
+                flexWrap="wrap"
+                useFlexGap
               >
                 <Typography
                   variant="h4"
@@ -749,13 +752,21 @@ export default function AdminPreconClient() {
                 >
                   Precon
                 </Typography>
-                <Button
-                  variant="outlined"
-                  startIcon={<SettingsOutlined />}
-                  onClick={openConfig}
-                >
-                  Configuración
-                </Button>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                  <PreconRaffle
+                    players={activePlayers.map(index => ({
+                      index,
+                      name: names[index]?.trim() || `Jugador ${index + 1}`
+                    }))}
+                  />
+                  <Button
+                    variant="outlined"
+                    startIcon={<SettingsOutlined />}
+                    onClick={openConfig}
+                  >
+                    Configuración
+                  </Button>
+                </Stack>
               </Stack>
               <Typography
                 variant="body2"
