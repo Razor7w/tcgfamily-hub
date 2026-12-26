@@ -58,6 +58,10 @@ function RegistrarMultiplesHelpDialog({
           <Typography component="li" variant="body2" color="text.secondary">
             «Registrar todos» envía todas las filas válidas seguidas.
           </Typography>
+          <Typography component="li" variant="body2" color="text.secondary">
+            Cada envío elige su sucursal de origen y, si hace falta, un destino
+            distinto. Puedes mandar solo uno a otra sucursal.
+          </Typography>
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>

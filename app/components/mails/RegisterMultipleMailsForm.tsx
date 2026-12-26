@@ -5,13 +5,14 @@ import { useRouter } from 'next/navigation'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
-  Autocomplete,
   Box,
   Button,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   LinearProgress,
   Paper,
   Stack,
@@ -32,7 +33,9 @@ import {
 } from '@/hooks/useMails'
 import { useDashboardStoreQueryKey } from '@/hooks/use-dashboard-store-key'
 import { MAIL_CONTACT_PHONE_MAX } from '@/lib/mail-contact-phone'
+import { formatMailTransferFee } from '@/lib/mail-store-transfer'
 import type { StoreBranchRow } from '@/lib/store-branch'
+import MailBranchPicker from '@/components/mails/MailBranchPicker'
 
 const OBS_MAX = 2000
 const EMPTY_BRANCH_OPTIONS: StoreBranchRow[] = []
@@ -55,6 +58,46 @@ export type MailRow = {
   rut: string
   observations: string
   contactPhone: string
+  branchId: string
+  transferOpen: boolean
+  destBranchId: string
+}
+
+function emptyMailRow(branchId = ''): MailRow {
+  return {
+    id: crypto.randomUUID(),
+    rut: '',
+    observations: '',
+    contactPhone: '',
+    branchId,
+    transferOpen: false,
+    destBranchId: ''
+  }
+}
+
+function rowBranch(
+  row: MailRow,
+  branchOptions: StoreBranchRow[]
+): StoreBranchRow | null {
+  if (row.branchId) {
+    const found = branchOptions.find(b => b.id === row.branchId)
+    if (found) return found
+  }
+  return branchOptions.length === 1 ? branchOptions[0]! : null
+}
+
+function rowDestBranch(
+  row: MailRow,
+  branchOptions: StoreBranchRow[]
+): StoreBranchRow | null {
+  if (!row.transferOpen) return null
+  const origin = rowBranch(row, branchOptions)
+  const destOptions = branchOptions.filter(b => b.id !== origin?.id)
+  if (row.destBranchId) {
+    const found = destOptions.find(b => b.id === row.destBranchId)
+    if (found) return found
+  }
+  return destOptions.length === 1 ? destOptions[0]! : null
 }
 
 function normalizeRutForApi(input: string) {
@@ -83,6 +126,8 @@ export default function RegisterMultipleMailsForm() {
   const needsSenderRut = !meProfile?.rut?.trim() && !session?.user?.rut?.trim()
   const storeKey = useDashboardStoreQueryKey()
   const batchProgressAnchorRef = useRef<HTMLDivElement>(null)
+  const submitLockRef = useRef(false)
+  const [checkingBatch, setCheckingBatch] = useState(false)
   const [submittingBatch, setSubmittingBatch] = useState(false)
   const [batchTotal, setBatchTotal] = useState(0)
   const [batchProcessed, setBatchProcessed] = useState(0)
@@ -111,15 +156,6 @@ export default function RegisterMultipleMailsForm() {
     useMailBranchesForStore(storeIdForBranches)
   const branchOptions = branchesRes?.branches ?? EMPTY_BRANCH_OPTIONS
   const branchRequired = Boolean(branchesRes?.required)
-  const [selectedBranch, setSelectedBranch] = useState<StoreBranchRow | null>(
-    null
-  )
-  const effectiveBranch = useMemo(() => {
-    if (selectedBranch && branchOptions.some(b => b.id === selectedBranch.id)) {
-      return selectedBranch
-    }
-    return branchOptions.length === 1 ? branchOptions[0]! : null
-  }, [selectedBranch, branchOptions])
 
   const remaining = quota?.remaining ?? 0
   const limit = quota?.limit ?? 10
@@ -131,9 +167,7 @@ export default function RegisterMultipleMailsForm() {
     return Math.min(MAX_ROWS, remaining)
   }, [quotaLoading, remaining])
 
-  const [rows, setRows] = useState<MailRow[]>([
-    { id: crypto.randomUUID(), rut: '', observations: '', contactPhone: '' }
-  ])
+  const [rows, setRows] = useState<MailRow[]>([emptyMailRow()])
   const [submitSummary, setSubmitSummary] = useState<{
     ok: number
     errors: string[]
@@ -171,15 +205,7 @@ export default function RegisterMultipleMailsForm() {
           updated.length < maxRowsAllowed
 
         if (canGrow) {
-          return [
-            ...updated,
-            {
-              id: crypto.randomUUID(),
-              rut: '',
-              observations: '',
-              contactPhone: ''
-            }
-          ]
+          return [...updated, emptyMailRow(row.branchId)]
         }
         return updated
       })
@@ -220,12 +246,19 @@ export default function RegisterMultipleMailsForm() {
     })
   }, [rows, duplicateRutIds])
 
+  const releaseSubmitLock = () => {
+    submitLockRef.current = false
+    setCheckingBatch(false)
+  }
+
   const runBatchRegister = async (
     toRun: MailRow[],
     fresh: MailRegisterQuota,
-    skipped: number
+    skipped: number,
+    allowDuplicate: boolean
   ) => {
     const errors: string[] = []
+    const okIds: string[] = []
     if (skipped > 0) {
       errors.push(
         `Solo se enviaron ${toRun.length} por el límite diario (${fresh.limit}/día); quedaron ${skipped} sin enviar.`
@@ -240,31 +273,46 @@ export default function RegisterMultipleMailsForm() {
     try {
       for (let i = 0; i < toRun.length; i++) {
         const row = toRun[i]
-        const res = await fetch('/api/mail', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            toRut: normalizeRutForApi(row.rut),
-            ...(needsSenderRut ? { fromRut: normalizeRutForApi(fromRut) } : {}),
-            observations: row.observations.trim() || undefined,
-            contactPhone: row.contactPhone.trim() || undefined,
-            mode: 'onlyReceptor',
-            ...(effectiveBranch?.id ? { branchId: effectiveBranch.id } : {})
+        const origin = rowBranch(row, branchOptions)
+        const dest = rowDestBranch(row, branchOptions)
+        try {
+          const res = await fetch('/api/mail', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              toRut: normalizeRutForApi(row.rut),
+              ...(needsSenderRut
+                ? { fromRut: normalizeRutForApi(fromRut) }
+                : {}),
+              observations: row.observations.trim() || undefined,
+              contactPhone: row.contactPhone.trim() || undefined,
+              mode: 'onlyReceptor',
+              ...(storeIdForBranches ? { storeId: storeIdForBranches } : {}),
+              ...(origin?.id ? { branchId: origin.id } : {}),
+              ...(row.transferOpen && dest?.id
+                ? { transferToBranchId: dest.id }
+                : {}),
+              ...(allowDuplicate ? { allowDuplicate: true } : {})
+            })
           })
-        })
-        const data = (await res.json().catch(() => ({}))) as {
-          error?: string
+          const data = (await res.json().catch(() => ({}))) as {
+            error?: string
+          }
+          if (res.ok) {
+            ok += 1
+            okIds.push(row.id)
+            setBatchOk(ok)
+            setBatchProgressPct(Math.round((ok / toRun.length) * 100))
+          } else {
+            const label = row.rut.trim()
+            errors.push(`${label}: ${data.error || 'Error al registrar'}`)
+          }
+        } catch {
+          errors.push(
+            `${row.rut.trim()}: no se pudo confirmar el registro. Revisa si el correo ya aparece en tu lista antes de reintentar.`
+          )
         }
-        const processed = i + 1
-        if (res.ok) {
-          ok += 1
-          setBatchOk(ok)
-          setBatchProgressPct(Math.round((ok / toRun.length) * 100))
-        } else {
-          const label = row.rut.trim()
-          errors.push(`${label}: ${data.error || 'Error al registrar'}`)
-        }
-        setBatchProcessed(processed)
+        setBatchProcessed(i + 1)
       }
     } finally {
       setSubmittingBatch(false)
@@ -280,51 +328,99 @@ export default function RegisterMultipleMailsForm() {
       await queryClient.invalidateQueries({ queryKey: ['mail-register-quota'] })
     }
 
+    if (okIds.length > 0) {
+      setRows(prev => {
+        const kept = prev.filter(r => !okIds.includes(r.id))
+        const withContent = kept.filter(
+          r => r.rut.trim() || r.observations.trim() || r.contactPhone.trim()
+        )
+        if (withContent.length === 0) return [emptyMailRow()]
+        const last = withContent[withContent.length - 1]!
+        if (
+          last.rut.trim() &&
+          !getRutFieldError(last.rut, true) &&
+          withContent.length < maxRowsAllowed
+        ) {
+          return [...withContent, emptyMailRow(last.branchId)]
+        }
+        return withContent
+      })
+    }
+
     if (errors.length === 0 && ok > 0) {
       router.push('/dashboard/mail')
-      return
+      return true
     }
     setSubmitSummary({ ok, errors })
+    return false
   }
 
   const handleSubmitAll = async () => {
+    if (submitLockRef.current) return
+    submitLockRef.current = true
+    setCheckingBatch(true)
     setSubmitSummary(null)
-    if (needsSenderRut && getRutFieldError(fromRut, true)) {
-      setSubmitSummary({
-        ok: 0,
-        errors: [
-          getRutFieldError(fromRut, true) ||
-            'Debes indicar tu RUT emisor antes de registrar correos.'
-        ]
-      })
-      return
-    }
-    if (branchRequired && !effectiveBranch?.id) {
-      setSubmitSummary({
-        ok: 0,
-        errors: ['Selecciona una sucursal antes de registrar.']
-      })
-      return
-    }
-    let fresh: MailRegisterQuota
+    let navigatingAway = false
     try {
-      fresh = await queryClient.fetchQuery({
-        queryKey: ['mail-register-quota', storeKey],
-        queryFn: fetchMailRegisterQuota
+      if (needsSenderRut && getRutFieldError(fromRut, true)) {
+        setSubmitSummary({
+          ok: 0,
+          errors: [
+            getRutFieldError(fromRut, true) ||
+              'Debes indicar tu RUT emisor antes de registrar correos.'
+          ]
+        })
+        return
+      }
+      const branchErrors: string[] = []
+      validRowsToSubmit.forEach(row => {
+        const index = rows.findIndex(r => r.id === row.id)
+        const label = index >= 0 ? `Envío ${index + 1}` : row.rut.trim()
+        const origin = rowBranch(row, branchOptions)
+        const dest = rowDestBranch(row, branchOptions)
+        if ((branchRequired || row.transferOpen) && !origin?.id) {
+          branchErrors.push(`${label}: selecciona la sucursal de origen.`)
+        }
+        if (row.transferOpen && !dest?.id) {
+          branchErrors.push(`${label}: selecciona la sucursal de destino.`)
+        }
       })
-    } catch {
-      return
-    }
-    const cap = Math.max(0, fresh.remaining)
-    const toRun = validRowsToSubmit.slice(0, cap)
-    if (toRun.length === 0) {
-      return
-    }
+      if (branchErrors.length > 0) {
+        setSubmitSummary({ ok: 0, errors: branchErrors })
+        return
+      }
+      let fresh: MailRegisterQuota
+      try {
+        fresh = await queryClient.fetchQuery({
+          queryKey: ['mail-register-quota', storeKey],
+          queryFn: fetchMailRegisterQuota,
+          staleTime: 0
+        })
+      } catch {
+        setSubmitSummary({
+          ok: 0,
+          errors: ['No se pudo verificar el cupo. Inténtalo de nuevo.']
+        })
+        return
+      }
+      const cap = Math.max(0, fresh.remaining)
+      const toRun = validRowsToSubmit.slice(0, cap)
+      if (toRun.length === 0) {
+        return
+      }
 
-    const skipped = validRowsToSubmit.length - toRun.length
-    const storeId = storeIdForBranches || (storeKey !== 'none' ? storeKey : '')
+      const skipped = validRowsToSubmit.length - toRun.length
+      const storeId =
+        storeIdForBranches || (storeKey !== 'none' ? storeKey : '')
 
-    if (storeId) {
+      if (!storeId) {
+        setSubmitSummary({
+          ok: 0,
+          errors: ['No hay una tienda activa para registrar los correos.']
+        })
+        return
+      }
+
       const uniqueRuts = [
         ...new Set(toRun.map(r => normalizeRutForApi(r.rut)).filter(Boolean))
       ]
@@ -348,7 +444,13 @@ export default function RegisterMultipleMailsForm() {
           )
         }
       } catch {
-        // Si falla el chequeo, seguimos con el registro.
+        setSubmitSummary({
+          ok: 0,
+          errors: [
+            'No se pudo verificar si ya registraste correos hoy a estos RUT. Inténtalo de nuevo.'
+          ]
+        })
+        return
       }
       if (dupLabels.length > 0) {
         setDuplicateWarn({
@@ -358,21 +460,38 @@ export default function RegisterMultipleMailsForm() {
         })
         return
       }
-    }
 
-    await runBatchRegister(toRun, fresh, skipped)
+      navigatingAway = await runBatchRegister(toRun, fresh, skipped, false)
+    } finally {
+      if (!navigatingAway) releaseSubmitLock()
+    }
   }
 
   const handleConfirmDuplicateBatch = async () => {
-    if (!duplicateWarn) return
+    if (!duplicateWarn || submitLockRef.current) return
+    submitLockRef.current = true
+    setCheckingBatch(true)
     const { pendingRows, quota: fresh } = duplicateWarn
     const skipped = Math.max(0, validRowsToSubmit.length - pendingRows.length)
     setDuplicateWarn(null)
-    await runBatchRegister(pendingRows, fresh, skipped)
+    let navigatingAway = false
+    try {
+      navigatingAway = await runBatchRegister(pendingRows, fresh, skipped, true)
+    } finally {
+      if (!navigatingAway) releaseSubmitLock()
+    }
   }
 
   const quotaBlocked = !quotaLoading && remaining <= 0
   const registerCount = Math.min(validRowsToSubmit.length, remaining)
+  const formBusy = checkingBatch || submittingBatch
+  const rowsMissingBranch = validRowsToSubmit.some(row => {
+    const origin = rowBranch(row, branchOptions)
+    const dest = rowDestBranch(row, branchOptions)
+    if ((branchRequired || row.transferOpen) && !origin?.id) return true
+    if (row.transferOpen && !dest?.id) return true
+    return false
+  })
 
   return (
     <Stack spacing={2.5}>
@@ -424,33 +543,10 @@ export default function RegisterMultipleMailsForm() {
             }
             size="small"
             required
-            disabled={quotaBlocked || submittingBatch}
+            disabled={quotaBlocked || formBusy}
             inputProps={{ maxLength: 20 }}
           />
         </>
-      ) : null}
-
-      {branchRequired || branchOptions.length > 0 ? (
-        <Autocomplete<StoreBranchRow>
-          size="small"
-          options={branchOptions}
-          value={effectiveBranch}
-          onChange={(_, value) => setSelectedBranch(value)}
-          getOptionLabel={o =>
-            o.address?.trim() ? `${o.name} · ${o.address}` : o.name
-          }
-          isOptionEqualToValue={(a, b) => a.id === b.id}
-          disabled={quotaBlocked || branchesLoading || submittingBatch}
-          loading={branchesLoading}
-          renderInput={params => (
-            <TextField
-              {...params}
-              label="Sucursal"
-              required={branchRequired}
-              helperText="Se aplica a todos los envíos de este lote."
-            />
-          )}
-        />
       ) : null}
 
       {submittingBatch ? (
@@ -545,6 +641,106 @@ export default function RegisterMultipleMailsForm() {
                   </Typography>
                 </Stack>
 
+                {branchRequired ||
+                branchOptions.length > 0 ||
+                branchesLoading ? (
+                  <MailBranchPicker
+                    options={branchOptions}
+                    value={rowBranch(row, branchOptions)}
+                    onChange={value =>
+                      setRows(prev =>
+                        prev.map(r =>
+                          r.id === row.id
+                            ? {
+                                ...r,
+                                branchId: value?.id ?? '',
+                                destBranchId:
+                                  r.destBranchId && r.destBranchId !== value?.id
+                                    ? r.destBranchId
+                                    : ''
+                              }
+                            : r
+                        )
+                      )
+                    }
+                    label="Sucursal"
+                    required={branchRequired || row.transferOpen}
+                    helperText="Local donde entregarás este correo."
+                    disabled={quotaBlocked || branchesLoading || formBusy}
+                    loading={branchesLoading}
+                  />
+                ) : null}
+
+                {branchOptions.length > 1 ? (
+                  <Box>
+                    <FormControlLabel
+                      control={
+                        <Checkbox
+                          checked={row.transferOpen}
+                          onChange={(_, checked) =>
+                            setRows(prev =>
+                              prev.map(r =>
+                                r.id === row.id
+                                  ? {
+                                      ...r,
+                                      transferOpen: checked,
+                                      destBranchId: checked
+                                        ? r.destBranchId
+                                        : ''
+                                    }
+                                  : r
+                              )
+                            )
+                          }
+                          disabled={quotaBlocked || formBusy}
+                        />
+                      }
+                      label="Enviar este correo a otra sucursal"
+                    />
+                    {row.transferOpen ? (
+                      <Stack spacing={1.5} sx={{ mt: 1 }}>
+                        <Alert
+                          severity="info"
+                          variant="outlined"
+                          sx={{ borderRadius: 2 }}
+                        >
+                          El traslado entre sucursales tiene un costo de{' '}
+                          <strong>{formatMailTransferFee()}</strong>, que se
+                          paga en tienda. Después queda en camino a la sucursal
+                          de destino.
+                        </Alert>
+                        <MailBranchPicker
+                          options={branchOptions.filter(
+                            b => b.id !== rowBranch(row, branchOptions)?.id
+                          )}
+                          value={rowDestBranch(row, branchOptions)}
+                          onChange={value =>
+                            setRows(prev =>
+                              prev.map(r =>
+                                r.id === row.id
+                                  ? { ...r, destBranchId: value?.id ?? '' }
+                                  : r
+                              )
+                            )
+                          }
+                          label="Sucursal de destino"
+                          required
+                          helperText={
+                            rowBranch(row, branchOptions)
+                              ? 'Hacia dónde irá este paquete después de ingresarlo.'
+                              : 'Primero elige el local donde tú entregarás este correo.'
+                          }
+                          disabled={
+                            quotaBlocked ||
+                            formBusy ||
+                            !rowBranch(row, branchOptions)?.id
+                          }
+                        />
+                      </Stack>
+                    ) : null}
+                  </Box>
+                ) : null}
+
                 <TextField
                   label="RUT receptor"
                   placeholder="12.345.678-5"
@@ -558,7 +754,7 @@ export default function RegisterMultipleMailsForm() {
                   size="small"
                   fullWidth
                   autoComplete="off"
-                  disabled={quotaBlocked || quotaLoading || submittingBatch}
+                  disabled={quotaBlocked || quotaLoading || formBusy}
                   inputProps={{ maxLength: 20, inputMode: 'text' }}
                 />
 
@@ -584,7 +780,7 @@ export default function RegisterMultipleMailsForm() {
                   size="small"
                   fullWidth
                   autoComplete="tel"
-                  disabled={quotaBlocked || quotaLoading || submittingBatch}
+                  disabled={quotaBlocked || quotaLoading || formBusy}
                   helperText="Número de quien retira el correo."
                   inputProps={{
                     maxLength: MAIL_CONTACT_PHONE_MAX,
@@ -612,7 +808,7 @@ export default function RegisterMultipleMailsForm() {
                   minRows={2}
                   size="small"
                   fullWidth
-                  disabled={quotaBlocked || quotaLoading || submittingBatch}
+                  disabled={quotaBlocked || quotaLoading || formBusy}
                   helperText={`${row.observations.length}/${OBS_MAX}`}
                   inputProps={{ maxLength: OBS_MAX }}
                 />
@@ -646,7 +842,7 @@ export default function RegisterMultipleMailsForm() {
           variant="outlined"
           type="button"
           onClick={() => router.push('/dashboard/mail')}
-          disabled={submittingBatch}
+          disabled={formBusy}
         >
           Volver a mis correos
         </Button>
@@ -654,25 +850,27 @@ export default function RegisterMultipleMailsForm() {
           variant="contained"
           onClick={handleSubmitAll}
           disabled={
-            submittingBatch ||
+            formBusy ||
             quotaLoading ||
             quotaError ||
             quotaBlocked ||
             validRowsToSubmit.length === 0 ||
             duplicateRutIds.size > 0 ||
             registerCount === 0 ||
-            (branchRequired && !effectiveBranch?.id)
+            rowsMissingBranch
           }
         >
           {submittingBatch
             ? 'Registrando…'
-            : `Registrar todos (${registerCount})`}
+            : checkingBatch
+              ? 'Verificando…'
+              : `Registrar todos (${registerCount})`}
         </Button>
       </Stack>
 
       <Dialog
         open={duplicateWarn !== null}
-        onClose={() => (!submittingBatch ? setDuplicateWarn(null) : undefined)}
+        onClose={() => (!formBusy ? setDuplicateWarn(null) : undefined)}
         aria-labelledby="multi-mail-duplicate-title"
         fullWidth
         maxWidth="sm"
@@ -696,16 +894,13 @@ export default function RegisterMultipleMailsForm() {
           </Typography>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button
-            onClick={() => setDuplicateWarn(null)}
-            disabled={submittingBatch}
-          >
+          <Button onClick={() => setDuplicateWarn(null)} disabled={formBusy}>
             Cancelar
           </Button>
           <Button
             variant="contained"
             color="warning"
-            disabled={submittingBatch}
+            disabled={formBusy}
             onClick={() => void handleConfirmDuplicateBatch()}
           >
             Sí, registrar igual

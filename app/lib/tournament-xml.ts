@@ -14,6 +14,8 @@ export type ParsedTournamentMeta = {
   organizerPopId: string
   organizerName: string
   startDate: string
+  /** Hora de la primera ronda (`starttime` o `pairtime`), si el TDF la trae. */
+  firstRoundStart: string
   gameType: string
   mode: string
   version: string
@@ -132,6 +134,7 @@ export function parseTournamentXml(
     organizerPopId: '',
     organizerName: '',
     startDate: '',
+    firstRoundStart: '',
     gameType: root.getAttribute('gametype') ?? '',
     mode: root.getAttribute('mode') ?? '',
     version: root.getAttribute('version') ?? '',
@@ -193,6 +196,14 @@ export function parseTournamentXml(
     const roundNumber = parseInt(roundEl.getAttribute('number') ?? '0', 10) || 0
     const roundType = roundEl.getAttribute('type') ?? ''
     const roundStage = roundEl.getAttribute('stage') ?? ''
+    const roundStart =
+      childText(roundEl, 'starttime') || childText(roundEl, 'pairtime')
+    if (
+      roundStart &&
+      (!meta.firstRoundStart || roundNumber === 1 || roundNumber === 0)
+    ) {
+      meta.firstRoundStart = roundStart
+    }
     const matchNodes = roundEl.getElementsByTagName('match')
     for (let m = 0; m < matchNodes.length; m++) {
       const matchEl = matchNodes[m]

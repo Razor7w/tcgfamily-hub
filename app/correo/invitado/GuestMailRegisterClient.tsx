@@ -30,6 +30,10 @@ import {
 } from '@/lib/mail-register-constants'
 import type { StoreBranchRow } from '@/lib/store-branch'
 import { formatMailTransferFee } from '@/lib/mail-store-transfer'
+import { getMailStatusChip } from '@/lib/mail-status'
+import { mailPublicPath } from '@/lib/mail-public-status'
+import MailBranchPicker from '@/components/mails/MailBranchPicker'
+import CopyMailWhatsAppButton from '@/components/mails/CopyMailWhatsAppButton'
 
 const OBS_MAX = 2000
 
@@ -41,6 +45,7 @@ type PublicStore = {
 }
 
 type GuestSuccess = {
+  id: string
   code: string
   fromRut: string
   toRut: string
@@ -329,6 +334,7 @@ export default function GuestMailRegisterPage() {
         })
       }
       setSuccess({
+        id: mail.id,
         code: mail.code,
         fromRut: mail.fromRut,
         toRut: mail.toRut,
@@ -402,17 +408,6 @@ export default function GuestMailRegisterPage() {
               }}
             >
               Registrar correo
-            </Typography>
-            <Typography
-              color="text.secondary"
-              sx={{
-                textAlign: { xs: 'center', md: 'left' },
-                maxWidth: { xs: 440, md: 'none' }
-              }}
-            >
-              Sin crear cuenta. Usa tu RUT, genera el código y envíaselo al
-              receptor para mostrarlo en la tienda. Máximo{' '}
-              {GUEST_MAIL_SESSION_LIMIT} correos por sesión de navegador.
             </Typography>
           </Stack>
         </Stack>
@@ -545,6 +540,31 @@ export default function GuestMailRegisterPage() {
                 >
                   {copied ? 'Copiado' : 'Copiar código'}
                 </Button>
+                {success.id ? (
+                  <CopyMailWhatsAppButton
+                    mailId={success.id}
+                    code={success.code}
+                    storeName={success.storeName}
+                    statusLabel={
+                      getMailStatusChip({
+                        isRecived: false,
+                        isRecivedInStore: false
+                      }).label
+                    }
+                    fullWidth
+                    size="medium"
+                  />
+                ) : null}
+                {success.id ? (
+                  <Button
+                    fullWidth
+                    variant="outlined"
+                    component={Link}
+                    href={mailPublicPath(success.id)}
+                  >
+                    Ver estado
+                  </Button>
+                ) : null}
                 <Button
                   fullWidth
                   variant="outlined"
@@ -632,43 +652,34 @@ export default function GuestMailRegisterPage() {
                   />
                 )}
 
-                {branchRequired || branches.length > 0 ? (
-                  <Autocomplete<StoreBranchRow>
+                {branchRequired || branches.length > 0 || branchesLoading ? (
+                  <MailBranchPicker
                     options={branches}
-                    loading={branchesLoading}
                     value={branch}
-                    onChange={(_, v) => {
+                    onChange={v => {
                       setBranch(v)
                       setDestBranch(null)
                     }}
-                    getOptionLabel={o =>
-                      o.address?.trim() ? `${o.name} · ${o.address}` : o.name
+                    label="Sucursal"
+                    required={branchRequired || transferOpen}
+                    error={
+                      submitAttempted &&
+                      ((branchRequired && !branch?.id) ||
+                        (transferOpen && !branch?.id))
                     }
-                    isOptionEqualToValue={(a, b) => a.id === b.id}
+                    helperText={
+                      submitAttempted &&
+                      ((branchRequired && !branch?.id) ||
+                        (transferOpen && !branch?.id))
+                        ? 'Elige el local donde tú entregarás el correo.'
+                        : 'Local donde tú entregarás el correo.'
+                    }
+                    disabled={submitting || formBlocked}
+                    loading={branchesLoading}
                     sx={{
                       gridColumn:
                         stores.length === 1 && store ? '1 / -1' : undefined
                     }}
-                    renderInput={params => (
-                      <TextField
-                        {...params}
-                        label="Sucursal"
-                        required={branchRequired || transferOpen}
-                        size="small"
-                        error={
-                          submitAttempted &&
-                          ((branchRequired && !branch?.id) ||
-                            (transferOpen && !branch?.id))
-                        }
-                        helperText={
-                          submitAttempted &&
-                          ((branchRequired && !branch?.id) ||
-                            (transferOpen && !branch?.id))
-                            ? 'Elige el local donde tú entregarás el correo.'
-                            : 'Local donde tú entregarás el correo.'
-                        }
-                      />
-                    )}
                   />
                 ) : null}
               </Box>
@@ -696,31 +707,19 @@ export default function GuestMailRegisterPage() {
                         en tienda. Después queda en camino a la sucursal de
                         destino.
                       </Alert>
-                      <Autocomplete<StoreBranchRow>
-                        size="small"
+                      <MailBranchPicker
                         options={destinationBranchOptions}
                         value={selectedDestBranch}
-                        onChange={(_, value) => setDestBranch(value)}
-                        getOptionLabel={o =>
-                          o.address?.trim()
-                            ? `${o.name} · ${o.address}`
-                            : o.name
+                        onChange={value => setDestBranch(value)}
+                        label="Sucursal de destino"
+                        required
+                        error={submitAttempted && !selectedDestBranch?.id}
+                        helperText={
+                          branch
+                            ? 'Hacia dónde irá el paquete después de ingresarlo.'
+                            : 'Primero elige el local donde tú entregarás el correo.'
                         }
-                        isOptionEqualToValue={(a, b) => a.id === b.id}
                         disabled={submitting || formBlocked || !branch?.id}
-                        renderInput={params => (
-                          <TextField
-                            {...params}
-                            label="Sucursal de destino"
-                            required
-                            error={submitAttempted && !selectedDestBranch?.id}
-                            helperText={
-                              branch
-                                ? 'Hacia dónde irá el paquete después de ingresarlo.'
-                                : 'Primero elige el local donde tú entregarás el correo.'
-                            }
-                          />
-                        )}
                       />
                     </Stack>
                   ) : null}

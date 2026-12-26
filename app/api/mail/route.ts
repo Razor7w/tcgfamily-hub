@@ -11,6 +11,7 @@ import User from '@/models/User'
 import { validate as validateRut } from 'rut.js'
 import {
   countMailsRegisteredTodayBySenderForStore,
+  findSenderMailsToRutTodayForStore,
   getMailRegisterDailyLimitForStore
 } from '@/lib/mail-register-daily'
 import { mongoFilterByStore } from '@/lib/multitenancy/store-scope'
@@ -132,7 +133,8 @@ export async function POST(request: NextRequest) {
       mode: rawMode,
       storeId: rawStoreId,
       branchId: rawBranchId,
-      transferToBranchId: rawTransferToBranchId
+      transferToBranchId: rawTransferToBranchId,
+      allowDuplicate: rawAllowDuplicate
     } = body
 
     /** Admin: `all` = emisor/destinatario por ID (panel). `onlyReceptor` = como usuario (solo toRut). */
@@ -332,6 +334,28 @@ export async function POST(request: NextRequest) {
           },
           { status: 429 }
         )
+      }
+
+      if (rawAllowDuplicate !== true && resolvedFromUserId && resolvedToRut) {
+        const duplicate = await findSenderMailsToRutTodayForStore({
+          fromUserId: resolvedFromUserId,
+          toRut: resolvedToRut,
+          activeStoreOid,
+          primaryStoreOid
+        })
+        if (duplicate.count > 0) {
+          return NextResponse.json(
+            {
+              error: duplicate.latestCode
+                ? `Ya registraste hoy un correo a este RUT (código ${duplicate.latestCode}).`
+                : 'Ya registraste hoy un correo a este RUT.',
+              code: 'DUPLICATE_TODAY',
+              count: duplicate.count,
+              latestCode: duplicate.latestCode ?? null
+            },
+            { status: 409 }
+          )
+        }
       }
     }
 

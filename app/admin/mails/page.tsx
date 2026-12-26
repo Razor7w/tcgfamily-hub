@@ -78,6 +78,7 @@ import {
   getMailStatusChip,
   mailLastStatusUpdateAt
 } from '@/lib/mail-status'
+import CopyMailWhatsAppButton from '@/components/mails/CopyMailWhatsAppButton'
 import {
   mailTransferRouteLabel,
   mailTransferStatusSentence
@@ -97,6 +98,7 @@ import type { StoreBranchRow } from '@/lib/store-branch'
 import { alpha, useTheme, type Theme } from '@mui/material/styles'
 import { AdminStorePageHeading } from '@/components/admin/AdminStorePageHeading'
 import { AdminMailBranchesDialog } from '@/components/admin/AdminMailBranchesDialog'
+import MailBranchPicker from '@/components/mails/MailBranchPicker'
 import {
   MAIL_DESTINATION_CITIES,
   type MailDestinationCity
@@ -2368,6 +2370,12 @@ export default function MailsPage() {
                           </Select>
                         </FormControl>
                       ) : null}
+                      <CopyMailWhatsAppButton
+                        mailId={mail._id}
+                        code={mail.code}
+                        statusLabel={status.label}
+                        size="medium"
+                      />
                       <Button
                         variant="outlined"
                         color="primary"
@@ -2457,24 +2465,23 @@ export default function MailsPage() {
                 ? `El correo ${sendTransferMail.code} queda en tránsito. Solo la sucursal de destino puede recepcionarlo.`
                 : 'El correo queda en tránsito. Solo la sucursal de destino puede recepcionarlo.'}
             </Typography>
-            <FormControl fullWidth size="small">
-              <InputLabel id="admin-mail-send-dest-label">Destino</InputLabel>
-              <Select
-                labelId="admin-mail-send-dest-label"
-                label="Destino"
-                value={sendTransferDestId}
-                onChange={e => setSendTransferDestId(String(e.target.value))}
-              >
-                {(sendTransferMail
+            <MailBranchPicker
+              options={
+                sendTransferMail
                   ? otherActiveBranches(sendTransferMail, activeBranches)
                   : []
-                ).map(b => (
-                  <MenuItem key={b.id} value={b.id}>
-                    {b.name}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
+              }
+              value={
+                (sendTransferMail
+                  ? otherActiveBranches(sendTransferMail, activeBranches)
+                  : []
+                ).find(b => b.id === sendTransferDestId) ?? null
+              }
+              onChange={value => setSendTransferDestId(value?.id ?? '')}
+              label="Destino"
+              required
+              disabled={sendTransfer.isPending}
+            />
           </DialogContent>
           <DialogActions sx={{ px: 3, py: 2 }}>
             <Button
@@ -2992,55 +2999,39 @@ export default function MailsPage() {
                 label="Recibido en tienda (envía un email al receptor con cuenta)"
               />
               {!editingMail && storeBranches.some(b => b.isActive) ? (
-                <FormControl fullWidth size="small" required>
-                  <InputLabel id="mail-form-branch-label">Sucursal</InputLabel>
-                  <Select
-                    labelId="mail-form-branch-label"
-                    label="Sucursal"
-                    value={formData.branchId ?? ''}
-                    onChange={e =>
-                      setFormData(prev => ({
-                        ...prev,
-                        branchId: String(e.target.value)
-                      }))
-                    }
-                  >
-                    {storeBranches
-                      .filter(b => b.isActive)
-                      .map(b => (
-                        <MenuItem key={b.id} value={b.id}>
-                          {b.name}
-                        </MenuItem>
-                      ))}
-                  </Select>
-                </FormControl>
+                <MailBranchPicker
+                  options={storeBranches.filter(b => b.isActive)}
+                  value={
+                    storeBranches.find(b => b.id === formData.branchId) ?? null
+                  }
+                  onChange={value =>
+                    setFormData(prev => ({
+                      ...prev,
+                      branchId: value?.id ?? ''
+                    }))
+                  }
+                  label="Sucursal"
+                  required
+                  helperText="Local donde queda el correo."
+                />
               ) : null}
               {editingMail &&
               !editingMail.isRecived &&
               activeBranches.length > 0 ? (
-                <FormControl fullWidth size="small">
-                  <InputLabel id="mail-edit-branch-label">Sucursal</InputLabel>
-                  <Select
-                    labelId="mail-edit-branch-label"
-                    label="Sucursal"
-                    value={formData.branchId ?? ''}
-                    onChange={e =>
-                      setFormData(prev => ({
-                        ...prev,
-                        branchId: String(e.target.value)
-                      }))
-                    }
-                  >
-                    <MenuItem value="">
-                      <em>Sin sucursal</em>
-                    </MenuItem>
-                    {activeBranches.map(b => (
-                      <MenuItem key={b.id} value={b.id}>
-                        {b.name}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
+                <MailBranchPicker
+                  options={activeBranches}
+                  value={
+                    activeBranches.find(b => b.id === formData.branchId) ?? null
+                  }
+                  onChange={value =>
+                    setFormData(prev => ({
+                      ...prev,
+                      branchId: value?.id ?? ''
+                    }))
+                  }
+                  label="Sucursal"
+                  helperText="Local donde queda el correo."
+                />
               ) : null}
               {editingMail?.isRecived ? (
                 <Alert severity="info">

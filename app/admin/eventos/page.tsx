@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Checkbox from '@mui/material/Checkbox'
@@ -24,17 +24,24 @@ import IconButton from '@mui/material/IconButton'
 import Paper from '@mui/material/Paper'
 import Tooltip from '@mui/material/Tooltip'
 import Chip from '@mui/material/Chip'
+import ToggleButton from '@mui/material/ToggleButton'
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import { alpha, type Theme } from '@mui/material/styles'
 import {
   ArrowBack,
+  CalendarMonth,
   Close,
   ContentPaste,
   Delete,
   Edit,
   EventAvailable,
-  FilterList
+  FilterList,
+  UploadFile,
+  ViewList,
+  ViewWeek
 } from '@mui/icons-material'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { AdminStorePageHeading } from '@/components/admin/AdminStorePageHeading'
 import {
   AdminWeeklyEvent,
@@ -50,11 +57,18 @@ import {
   parsePastedEventFlyer,
   WEEKLY_EVENT_PARTICIPANTS_MAX
 } from '@/lib/parse-pasted-event-flyer'
+import { draftEventFromTdf, type TdfEventDraft } from '@/lib/tdf-event-draft'
+import { buildFullTournamentUploadPayload } from '@/lib/tournament-tdf-payload'
+import type { FullTournamentUploadPayload } from '@/lib/tournament-tdf-payload'
+import { parseTournamentXml } from '@/lib/tournament-xml'
 import WeekRangeNavigator from '@/components/events/WeekRangeNavigator'
 import {
   isEventInLocalWeek,
   startOfWeekMonday
 } from '@/components/events/weekUtils'
+import AdminEventsCalendar from '@/admin/eventos/AdminEventsCalendar'
+
+type EventListView = 'week' | 'calendar' | 'all'
 
 function localDayBoundsYmd(ymd: string): { start: Date; end: Date } | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim())
@@ -207,6 +221,8 @@ function formFromEvent(ev: AdminWeeklyEvent): FormState {
 }
 
 export default function AdminEventosPage() {
+  const router = useRouter()
+  const tdfInputRef = useRef<HTMLInputElement>(null)
   const { data, isPending, isError, error, refetch } = useAdminEvents()
   const createEv = useCreateAdminEvent()
   const updateEv = useUpdateAdminEvent()
@@ -224,11 +240,20 @@ export default function AdminEventosPage() {
   const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteText, setPasteText] = useState('')
   const [pasteError, setPasteError] = useState<string | null>(null)
+  const [tdfPayload, setTdfPayload] =
+    useState<FullTournamentUploadPayload | null>(null)
+  const [tdfMissing, setTdfMissing] = useState<TdfEventDraft['missing'] | null>(
+    null
+  )
+  const [tdfFileName, setTdfFileName] = useState<string | null>(null)
+  const [tdfStartDateHint, setTdfStartDateHint] = useState('')
+  const [tdfBusy, setTdfBusy] = useState(false)
 
   const [weekAnchor, setWeekAnchor] = useState(() => new Date())
   const [filterDateFrom, setFilterDateFrom] = useState('')
   const [filterDateTo, setFilterDateTo] = useState('')
   const [filtersModalOpen, setFiltersModalOpen] = useState(false)
+  const [listView, setListView] = useState<EventListView>('week')
 
   const eventsSorted = useMemo(() => {
     const list = data?.events ?? []
@@ -252,13 +277,24 @@ export default function AdminEventosPage() {
     )
   }, [eventsAfterDateFilter, weekAnchor])
 
+  const listedEvents =
+    listView === 'all' ? eventsAfterDateFilter : eventsInSelectedWeek
+
   const hasDateRangeFilter = Boolean(
     filterDateFrom.trim() || filterDateTo.trim()
   )
   const dateSummary = dateRangeSummaryLine(filterDateFrom, filterDateTo)
 
+  const clearTdfDraft = () => {
+    setTdfPayload(null)
+    setTdfMissing(null)
+    setTdfFileName(null)
+    setTdfStartDateHint('')
+  }
+
   const openCreate = () => {
     setEditing(null)
+    clearTdfDraft()
     setForm(emptyForm())
     setFormError(null)
     setDialogOpen(true)
@@ -266,6 +302,7 @@ export default function AdminEventosPage() {
 
   const openEdit = (ev: AdminWeeklyEvent) => {
     setEditing(ev)
+    clearTdfDraft()
     setForm(formFromEvent(ev))
     setFormError(null)
     setDialogOpen(true)
@@ -287,6 +324,9 @@ export default function AdminEventosPage() {
     let priceClp = 0
     if (form.kind === 'tournament') {
       if (!form.gratis) {
+        if (tdfPayload && form.priceClp.trim() === '') {
+          throw new Error('Indica el precio o marca el torneo como gratuito')
+        }
         const p = Math.round(Number(form.priceClp))
         if (!Number.isFinite(p) || p < 0) {
           throw new Error('Precio inválido')
@@ -335,12 +375,44 @@ export default function AdminEventosPage() {
     try {
       if (editing) {
         await updateEv.mutateAsync({ id: editing._id, body: payload })
-      } else {
-        await createEv.mutateAsync(payload)
+        setDialogOpen(false)
+        return
       }
+      if (tdfPayload) {
+        setTdfBusy(true)
+        const res = await fetch('/api/admin/events/from-tdf', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...payload, tournament: tdfPayload })
+        })
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string
+          event?: { _id?: string }
+        }
+        if (!res.ok) {
+          throw new Error(
+            typeof data.error === 'string'
+              ? data.error
+              : 'No se pudo crear el evento desde el TDF'
+          )
+        }
+        const eventId = data.event?._id
+        setDialogOpen(false)
+        clearTdfDraft()
+        await refetch()
+        if (eventId) router.push(`/admin/eventos/${eventId}`)
+        return
+      }
+      await createEv.mutateAsync(payload)
       setDialogOpen(false)
-    } catch {
-      /* error de red / API */
+    } catch (e) {
+      if (tdfPayload) {
+        setFormError(
+          e instanceof Error ? e.message : 'No se pudo crear el evento'
+        )
+      }
+    } finally {
+      setTdfBusy(false)
     }
   }
 
@@ -358,6 +430,66 @@ export default function AdminEventosPage() {
     setPasteError(null)
     setPasteText('')
     setPasteOpen(true)
+  }
+
+  const openTdfPicker = () => {
+    setFormError(null)
+    tdfInputRef.current?.click()
+  }
+
+  const handleTdfFile = (file: File | undefined) => {
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : ''
+      const parsed = parseTournamentXml(text)
+      if (parsed.error) {
+        setFormError(parsed.error)
+        setDialogOpen(true)
+        setEditing(null)
+        clearTdfDraft()
+        setForm(emptyForm())
+        return
+      }
+      if (parsed.players.length === 0 && !parsed.meta?.name) {
+        setFormError('El archivo no parece un TDF de torneo.')
+        setDialogOpen(true)
+        setEditing(null)
+        clearTdfDraft()
+        setForm(emptyForm())
+        return
+      }
+      const draft = draftEventFromTdf(parsed)
+      setEditing(null)
+      setTdfPayload(buildFullTournamentUploadPayload(parsed))
+      setTdfMissing(draft.missing)
+      setTdfFileName(file.name)
+      setTdfStartDateHint(draft.startDateHint)
+      setForm({
+        ...emptyForm(),
+        title: draft.title,
+        startsAtLocal: draft.startsAtLocal,
+        state: draft.state,
+        kind: 'tournament',
+        game: draft.game,
+        pokemonSubtype: '',
+        priceClp: '',
+        gratis: false,
+        maxParticipants: draft.maxParticipants,
+        formatNotes: draft.formatNotes,
+        prizesNotes: '',
+        location: draft.location,
+        roundNum: draft.roundNum,
+        leagueId: ''
+      })
+      setFormError(null)
+      setDialogOpen(true)
+    }
+    reader.onerror = () => {
+      setFormError('No se pudo leer el archivo.')
+      setDialogOpen(true)
+    }
+    reader.readAsText(file, 'UTF-8')
   }
 
   const fillPasteTemplate = () => {
@@ -482,6 +614,21 @@ export default function AdminEventosPage() {
               <Button
                 variant="outlined"
                 size="large"
+                startIcon={<UploadFile />}
+                onClick={openTdfPicker}
+                sx={{
+                  fontWeight: 700,
+                  px: 2.5,
+                  py: 1.25,
+                  width: { xs: '100%', sm: 'auto' },
+                  borderColor: (t: Theme) => alpha(t.palette.text.primary, 0.22)
+                }}
+              >
+                Cargar TDF
+              </Button>
+              <Button
+                variant="outlined"
+                size="large"
                 startIcon={<ContentPaste />}
                 onClick={openPasteEvent}
                 sx={{
@@ -537,9 +684,40 @@ export default function AdminEventosPage() {
               >
                 Vista del listado
               </Typography>
+              <ToggleButtonGroup
+                exclusive
+                size="small"
+                value={listView}
+                onChange={(_event, value: EventListView | null) => {
+                  if (value) setListView(value)
+                }}
+                aria-label="Vista de eventos"
+                sx={{ flexWrap: 'wrap' }}
+              >
+                <ToggleButton value="week" aria-label="Vista semanal">
+                  <ViewWeek sx={{ mr: 0.75, fontSize: 18 }} />
+                  Semana
+                </ToggleButton>
+                <ToggleButton value="calendar" aria-label="Vista de calendario">
+                  <CalendarMonth sx={{ mr: 0.75, fontSize: 18 }} />
+                  Calendario
+                </ToggleButton>
+                <ToggleButton value="all" aria-label="Todos los eventos">
+                  <ViewList sx={{ mr: 0.75, fontSize: 18 }} />
+                  Todos
+                </ToggleButton>
+              </ToggleButtonGroup>
               <Chip
                 size="small"
-                label={weekRangeLabel(weekAnchor)}
+                label={
+                  listView === 'calendar'
+                    ? 'Calendario mensual'
+                    : listView === 'all'
+                      ? `${eventsAfterDateFilter.length} evento${
+                          eventsAfterDateFilter.length === 1 ? '' : 's'
+                        }`
+                      : weekRangeLabel(weekAnchor)
+                }
                 variant="outlined"
                 sx={{
                   fontWeight: 600,
@@ -899,7 +1077,13 @@ export default function AdminEventosPage() {
                   </Box>
                 </Stack>
               </Paper>
-            ) : eventsInSelectedWeek.length === 0 ? (
+            ) : listView === 'calendar' ? (
+              <AdminEventsCalendar
+                events={eventsAfterDateFilter}
+                onEdit={openEdit}
+                onDelete={setDeleteTarget}
+              />
+            ) : listedEvents.length === 0 ? (
               <Paper
                 variant="outlined"
                 sx={{
@@ -914,30 +1098,46 @@ export default function AdminEventosPage() {
                 }}
               >
                 <Typography fontWeight={800} sx={{ letterSpacing: '-0.02em' }}>
-                  No hay eventos en esta semana
+                  {listView === 'all'
+                    ? 'No hay eventos para mostrar'
+                    : 'No hay eventos en esta semana'}
                 </Typography>
                 <Typography
                   variant="body2"
                   color="text.secondary"
                   sx={{ mt: 1, maxWidth: 520 }}
                 >
-                  Abre Filtros para cambiar de semana o ajustar el rango por día
-                  de inicio, o crea un evento cuya fecha caiga en la semana
-                  mostrada. Hay {eventsAfterDateFilter.length} evento
-                  {eventsAfterDateFilter.length === 1 ? '' : 's'} en el rango
-                  actual
-                  {filterDateFrom || filterDateTo
-                    ? ' (con filtro de fechas activo)'
-                    : ''}{' '}
-                  fuera de esta semana.
+                  {listView === 'all'
+                    ? 'Crea un evento o carga un TDF para verlo en este listado.'
+                    : `Abre Filtros para cambiar de semana o ajustar el rango por día de inicio, o crea un evento cuya fecha caiga en la semana mostrada. Hay ${eventsAfterDateFilter.length} evento${
+                        eventsAfterDateFilter.length === 1 ? '' : 's'
+                      } en el rango actual${
+                        filterDateFrom || filterDateTo
+                          ? ' (con filtro de fechas activo)'
+                          : ''
+                      } fuera de esta semana.`}
                 </Typography>
-                <Button
-                  variant="contained"
-                  onClick={openCreate}
-                  sx={{ mt: 2, fontWeight: 700 }}
+                <Stack
+                  direction={{ xs: 'column', sm: 'row' }}
+                  spacing={1}
+                  sx={{ mt: 2 }}
                 >
-                  Nuevo evento
-                </Button>
+                  <Button
+                    variant="contained"
+                    onClick={openCreate}
+                    sx={{ fontWeight: 700 }}
+                  >
+                    Nuevo evento
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    startIcon={<UploadFile />}
+                    onClick={openTdfPicker}
+                    sx={{ fontWeight: 700 }}
+                  >
+                    Cargar TDF
+                  </Button>
+                </Stack>
               </Paper>
             ) : (
               <Paper
@@ -967,14 +1167,14 @@ export default function AdminEventosPage() {
                     color="text.secondary"
                     sx={{ fontWeight: 800, letterSpacing: '0.12em' }}
                   >
-                    Esta semana
+                    {listView === 'all' ? 'Todos los eventos' : 'Esta semana'}
                   </Typography>
                 </Box>
                 <Stack
                   divider={<Divider flexItem />}
                   sx={{ '& > *': { px: { xs: 2, sm: 2.5 }, py: 2.25 } }}
                 >
-                  {eventsInSelectedWeek.map(ev => (
+                  {listedEvents.map(ev => (
                     <Stack
                       key={ev._id}
                       direction={{ xs: 'column', md: 'row' }}
@@ -1192,6 +1392,17 @@ export default function AdminEventosPage() {
         )}
       </Container>
 
+      <input
+        ref={tdfInputRef}
+        type="file"
+        accept=".tdf,.xml,application/xml,text/xml"
+        hidden
+        onChange={e => {
+          handleTdfFile(e.target.files?.[0])
+          e.target.value = ''
+        }}
+      />
+
       <Dialog
         open={pasteOpen}
         onClose={() => setPasteOpen(false)}
@@ -1263,7 +1474,10 @@ export default function AdminEventosPage() {
 
       <Dialog
         open={dialogOpen}
-        onClose={() => setDialogOpen(false)}
+        onClose={() => {
+          setDialogOpen(false)
+          if (!editing) clearTdfDraft()
+        }}
         fullWidth
         maxWidth="sm"
         scroll="paper"
@@ -1272,17 +1486,34 @@ export default function AdminEventosPage() {
         <DialogTitle id="event-dialog-title">
           <Stack spacing={0.5}>
             <Typography component="span" variant="h6" fontWeight={800}>
-              {editing ? 'Editar evento' : 'Nuevo evento'}
+              {editing
+                ? 'Editar evento'
+                : tdfPayload
+                  ? 'Evento desde TDF'
+                  : 'Nuevo evento'}
             </Typography>
             <Typography variant="body2" color="text.secondary" fontWeight={400}>
-              Fecha, tipo de actividad, precio si aplica y datos para el cartel
-              público.
+              {tdfPayload
+                ? `Se tomaron los datos de ${tdfFileName ?? 'el TDF'}. Completa lo que el archivo no trae.`
+                : 'Fecha, tipo de actividad, precio si aplica y datos para el cartel público.'}
             </Typography>
           </Stack>
         </DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2.5} sx={{ pt: 0.5 }}>
             {dialogError ? <Alert severity="error">{dialogError}</Alert> : null}
+            {tdfPayload ? (
+              <Alert severity="info">
+                {tdfPayload.participants.length} jugador
+                {tdfPayload.participants.length === 1 ? '' : 'es'}
+                {tdfPayload.roundSnapshots.length > 0
+                  ? ` · ${tdfPayload.roundSnapshots.length} ronda${
+                      tdfPayload.roundSnapshots.length === 1 ? '' : 's'
+                    }`
+                  : ''}
+                . El torneo queda cargado al guardar.
+              </Alert>
+            ) : null}
             <Box>
               <Typography
                 variant="overline"
@@ -1301,6 +1532,11 @@ export default function AdminEventosPage() {
                   }
                   fullWidth
                   required
+                  helperText={
+                    tdfMissing?.title
+                      ? 'El TDF no trae el nombre del torneo.'
+                      : undefined
+                  }
                 />
                 <TextField
                   label="Inicio"
@@ -1310,6 +1546,14 @@ export default function AdminEventosPage() {
                     setForm(f => ({ ...f, startsAtLocal: e.target.value }))
                   }
                   fullWidth
+                  required={Boolean(tdfPayload)}
+                  helperText={
+                    tdfMissing?.startsAt
+                      ? tdfStartDateHint
+                        ? `El TDF trae la fecha ${tdfStartDateHint}, falta la hora.`
+                        : 'El TDF no trae la hora de inicio.'
+                      : undefined
+                  }
                   InputLabelProps={{ shrink: true }}
                 />
                 <FormControl fullWidth>
@@ -1390,12 +1634,17 @@ export default function AdminEventosPage() {
                   </Select>
                 </FormControl>
                 {form.kind === 'tournament' && form.game === 'pokemon' ? (
-                  <FormControl fullWidth>
-                    <InputLabel id="pk-label">Torneo Pokémon</InputLabel>
+                  <FormControl fullWidth required={Boolean(tdfPayload)}>
+                    <InputLabel id="pk-label" shrink={Boolean(tdfPayload)}>
+                      Torneo Pokémon
+                    </InputLabel>
                     <Select
                       labelId="pk-label"
                       label="Torneo Pokémon"
-                      value={form.pokemonSubtype || 'casual'}
+                      value={
+                        form.pokemonSubtype || (tdfPayload ? '' : 'casual')
+                      }
+                      displayEmpty
                       onChange={e =>
                         setForm(f => ({
                           ...f,
@@ -1404,6 +1653,11 @@ export default function AdminEventosPage() {
                         }))
                       }
                     >
+                      {tdfPayload ? (
+                        <MenuItem value="">
+                          <em>Selecciona casual, cup o challenge</em>
+                        </MenuItem>
+                      ) : null}
                       <MenuItem value="casual">Casual</MenuItem>
                       <MenuItem value="cup">Cup</MenuItem>
                       <MenuItem value="challenge">Challenge</MenuItem>
@@ -1470,6 +1724,11 @@ export default function AdminEventosPage() {
                           setForm(f => ({ ...f, priceClp: e.target.value }))
                         }
                         fullWidth
+                        helperText={
+                          tdfMissing?.price
+                            ? 'El TDF no trae el precio.'
+                            : undefined
+                        }
                       />
                     ) : null}
                   </Stack>
@@ -1526,6 +1785,11 @@ export default function AdminEventosPage() {
                     setForm(f => ({ ...f, location: e.target.value }))
                   }
                   fullWidth
+                  helperText={
+                    tdfMissing?.location
+                      ? 'El TDF no trae el lugar.'
+                      : undefined
+                  }
                 />
               </Stack>
             </Box>
@@ -1538,15 +1802,22 @@ export default function AdminEventosPage() {
             bgcolor: t => alpha(t.palette.text.primary, 0.03)
           }}
         >
-          <Button onClick={() => setDialogOpen(false)}>Cancelar</Button>
+          <Button
+            onClick={() => {
+              setDialogOpen(false)
+              if (!editing) clearTdfDraft()
+            }}
+          >
+            Cancelar
+          </Button>
           <Button
             variant="contained"
             size="large"
             onClick={() => void handleSave()}
-            disabled={createEv.isPending || updateEv.isPending}
+            disabled={createEv.isPending || updateEv.isPending || tdfBusy}
             sx={{ fontWeight: 700, minWidth: 120 }}
           >
-            Guardar
+            {tdfPayload ? 'Crear desde TDF' : 'Guardar'}
           </Button>
         </DialogActions>
       </Dialog>

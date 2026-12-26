@@ -38,6 +38,10 @@ import { MAIL_REGISTER_DAILY_LIMIT } from '@/lib/mail-register-constants'
 import { MAIL_CONTACT_PHONE_MAX } from '@/lib/mail-contact-phone'
 import { formatMailTransferFee } from '@/lib/mail-store-transfer'
 import type { StoreBranchRow } from '@/lib/store-branch'
+import MailBranchPicker from '@/components/mails/MailBranchPicker'
+import CopyMailWhatsAppButton from '@/components/mails/CopyMailWhatsAppButton'
+import { getMailStatusChip } from '@/lib/mail-status'
+import { mailPublicPath } from '@/lib/mail-public-status'
 
 const OBS_MAX = 2000
 const EMPTY_BRANCH_OPTIONS: StoreBranchRow[] = []
@@ -171,6 +175,11 @@ export default function RegisterMailDialog({
   const [checkingDuplicate, setCheckingDuplicate] = useState(false)
   const [duplicateConfirm, setDuplicateConfirm] =
     useState<MailRegisterDuplicateCheck | null>(null)
+  const [registered, setRegistered] = useState<{
+    id: string
+    code: string
+    statusLabel: string
+  } | null>(null)
 
   const [helpAnchor, setHelpAnchor] = useState<HTMLElement | null>(null)
 
@@ -187,6 +196,7 @@ export default function RegisterMailDialog({
     setUserDestBranch(null)
     setDuplicateConfirm(null)
     setCheckingDuplicate(false)
+    setRegistered(null)
     registerMail.reset()
     onClose()
   }
@@ -208,8 +218,8 @@ export default function RegisterMailDialog({
     return getRutFieldError(fromRut, false)
   }, [needsSenderRut, fromRut, submitAttempted])
 
-  const doRegister = async () => {
-    await registerMail.mutateAsync({
+  const doRegister = async (allowDuplicate = false) => {
+    const created = (await registerMail.mutateAsync({
       toRut: normalizeRutForApi(rut),
       ...(needsSenderRut ? { fromRut: normalizeRutForApi(fromRut) } : {}),
       observations: observations.trim() || undefined,
@@ -219,10 +229,33 @@ export default function RegisterMailDialog({
       ...(selectedBranch?.id ? { branchId: selectedBranch.id } : {}),
       ...(transferOpen && selectedDestBranch?.id
         ? { transferToBranchId: selectedDestBranch.id }
-        : {})
-    })
+        : {}),
+      ...(allowDuplicate ? { allowDuplicate: true } : {})
+    })) as { mail?: { _id?: unknown; code?: unknown; transfer?: unknown } }
     if (needsSenderRut && fromRut.trim()) {
       await updateSession({ rut: formatRutOnBlur(fromRut) })
+    }
+    const mail = created?.mail
+    const id = mail?._id != null ? String(mail._id) : ''
+    const code = typeof mail?.code === 'string' ? mail.code.trim() : ''
+    if (id) {
+      setRegistered({
+        id,
+        code,
+        statusLabel: getMailStatusChip({
+          isRecived: false,
+          isRecivedInStore: false,
+          transfer:
+            mail?.transfer && typeof mail.transfer === 'object'
+              ? (mail.transfer as {
+                  status?: string
+                  originBranchName?: string
+                  destinationBranchName?: string
+                })
+              : null
+        }).label
+      })
+      return
     }
     handleClose()
   }
@@ -262,7 +295,7 @@ export default function RegisterMailDialog({
     setDuplicateConfirm(null)
     setCheckingDuplicate(true)
     try {
-      await doRegister()
+      await doRegister(true)
     } finally {
       setCheckingDuplicate(false)
     }
@@ -373,18 +406,19 @@ export default function RegisterMailDialog({
         />
       )}
 
-      {branchRequired || branchOptions.length > 0 ? (
-        <Autocomplete<StoreBranchRow>
-          size="small"
+      {branchRequired || branchOptions.length > 0 || branchesLoading ? (
+        <MailBranchPicker
           options={branchOptions}
           value={selectedBranch}
-          onChange={(_, value) => setUserBranch(value)}
-          getOptionLabel={o =>
-            o.address?.trim()
-              ? `${o.name}${o.address ? ` · ${o.address}` : ''}`
-              : o.name
+          onChange={value => setUserBranch(value)}
+          label="Sucursal"
+          required={branchRequired}
+          error={submitAttempted && branchRequired && !selectedBranch?.id}
+          helperText={
+            submitAttempted && branchRequired && !selectedBranch?.id
+              ? 'Elige el local donde tú entregarás el correo.'
+              : 'Local donde tú entregarás el correo.'
           }
-          isOptionEqualToValue={(a, b) => a.id === b.id}
           disabled={
             fieldsDisabled ||
             branchesLoading ||
@@ -392,22 +426,7 @@ export default function RegisterMailDialog({
             branchOptions.length === 0
           }
           loading={branchesLoading}
-          noOptionsText={
-            branchesLoading ? 'Cargando sucursales…' : 'Sin sucursales'
-          }
-          renderInput={params => (
-            <TextField
-              {...params}
-              label="Sucursal"
-              required={branchRequired}
-              error={submitAttempted && branchRequired && !selectedBranch?.id}
-              helperText={
-                submitAttempted && branchRequired && !selectedBranch?.id
-                  ? 'Elige el local donde tú entregarás el correo.'
-                  : 'Local donde tú entregarás el correo.'
-              }
-            />
-          )}
+          emptyText="Sin sucursales"
         />
       ) : null}
 
@@ -433,31 +452,19 @@ export default function RegisterMailDialog({
                 <strong>{formatMailTransferFee()}</strong>, que se paga en
                 tienda. Después queda en camino a la sucursal de destino.
               </Alert>
-              <Autocomplete<StoreBranchRow>
-                size="small"
+              <MailBranchPicker
                 options={destinationBranchOptions}
                 value={selectedDestBranch}
-                onChange={(_, value) => setUserDestBranch(value)}
-                getOptionLabel={o =>
-                  o.address?.trim()
-                    ? `${o.name}${o.address ? ` · ${o.address}` : ''}`
-                    : o.name
+                onChange={value => setUserDestBranch(value)}
+                label="Sucursal de destino"
+                required
+                error={submitAttempted && !selectedDestBranch?.id}
+                helperText={
+                  selectedBranch
+                    ? 'Hacia dónde irá el paquete después de ingresarlo.'
+                    : 'Primero elige el local donde tú entregarás el correo.'
                 }
-                isOptionEqualToValue={(a, b) => a.id === b.id}
                 disabled={fieldsDisabled || !selectedBranch?.id}
-                renderInput={params => (
-                  <TextField
-                    {...params}
-                    label="Sucursal de destino"
-                    required
-                    error={submitAttempted && !selectedDestBranch?.id}
-                    helperText={
-                      selectedBranch
-                        ? 'Hacia dónde irá el paquete después de ingresarlo.'
-                        : 'Primero elige el local donde tú entregarás el correo.'
-                    }
-                  />
-                )}
               />
             </Stack>
           ) : null}
@@ -559,8 +566,55 @@ export default function RegisterMailDialog({
     </Box>
   )
 
+  const successBody = registered ? (
+    <Stack spacing={2}>
+      <Alert severity="success">
+        Correo registrado. Copia el mensaje para enviárselo al receptor por
+        WhatsApp.
+      </Alert>
+      {registered.code ? (
+        <Box>
+          <Typography variant="caption" color="text.secondary">
+            Código
+          </Typography>
+          <Typography
+            sx={{
+              fontWeight: 800,
+              fontFamily:
+                'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+              fontSize: '1.35rem',
+              wordBreak: 'break-all'
+            }}
+          >
+            {registered.code}
+          </Typography>
+        </Box>
+      ) : null}
+      <CopyMailWhatsAppButton
+        mailId={registered.id}
+        code={registered.code}
+        statusLabel={registered.statusLabel}
+        storeName={selectedStore?.name}
+        fullWidth
+        size="medium"
+      />
+      <Button
+        component={Link}
+        href={mailPublicPath(registered.id)}
+        variant="outlined"
+        fullWidth
+      >
+        Ver estado
+      </Button>
+    </Stack>
+  ) : null
+
   /** Botonera tipo móvil (drawer); también usada como columna xs en dialog. */
-  const actionsMobileColumn = (
+  const actionsMobileColumn = registered ? (
+    <Button fullWidth variant="contained" onClick={handleClose} sx={{ py: 1 }}>
+      Listo
+    </Button>
+  ) : (
     <Stack spacing={1.5} sx={{ width: '100%' }}>
       <Stack direction="row" spacing={1} sx={{ width: '100%' }}>
         <Button
@@ -686,7 +740,7 @@ export default function RegisterMailDialog({
             borderColor: 'divider'
           }}
         >
-          {bodyFields}
+          {registered ? successBody : bodyFields}
         </Box>
         <Box sx={{ flexShrink: 0, px: 2, py: 2 }}>{actionsMobileColumn}</Box>
       </Drawer>
@@ -711,7 +765,9 @@ export default function RegisterMailDialog({
         >
           {titleRow}
         </DialogTitle>
-        <DialogContent dividers>{bodyFields}</DialogContent>
+        <DialogContent dividers>
+          {registered ? successBody : bodyFields}
+        </DialogContent>
         <DialogActions
           sx={{
             px: 3,
@@ -722,83 +778,95 @@ export default function RegisterMailDialog({
             gap: { xs: 0, sm: 1 }
           }}
         >
-          <Stack
-            spacing={1.5}
-            sx={{
-              width: '100%',
-              display: { xs: 'flex', sm: 'none' }
-            }}
-          >
-            <Stack direction="row" spacing={1} sx={{ width: '100%' }}>
-              <Button
-                fullWidth
-                onClick={handleClose}
-                disabled={registerMail.isPending}
-                sx={{ py: 1 }}
-              >
-                Cancelar
-              </Button>
-              <Button
-                fullWidth
-                onClick={handleSubmit}
-                variant="contained"
-                disabled={submitDisabled}
-                sx={{ py: 1, fontWeight: 700 }}
-              >
-                {registerMail.isPending || checkingDuplicate
-                  ? checkingDuplicate && !registerMail.isPending
-                    ? 'Verificando…'
-                    : 'Registrando…'
-                  : 'Registrar'}
-              </Button>
-            </Stack>
+          {registered ? (
             <Button
-              component={Link}
-              href="/dashboard/mail/registrar-multiples"
-              onClick={handleClose}
-              color="primary"
-              fullWidth
-              variant="text"
-              disabled={registerMail.isPending}
-              sx={{ fontWeight: 700 }}
-            >
-              Cargar múltiples
-            </Button>
-          </Stack>
-
-          <Button
-            component={Link}
-            href="/dashboard/mail/registrar-multiples"
-            onClick={handleClose}
-            color="primary"
-            disabled={registerMail.isPending}
-            sx={{ display: { xs: 'none', sm: 'inline-flex' } }}
-          >
-            Cargar múltiples
-          </Button>
-          <Box
-            sx={{
-              display: { xs: 'none', sm: 'flex' },
-              gap: 1,
-              flexWrap: 'wrap',
-              ml: 'auto'
-            }}
-          >
-            <Button onClick={handleClose} disabled={registerMail.isPending}>
-              Cancelar
-            </Button>
-            <Button
-              onClick={handleSubmit}
               variant="contained"
-              disabled={submitDisabled}
+              onClick={handleClose}
+              sx={{ ml: { sm: 'auto' } }}
             >
-              {registerMail.isPending || checkingDuplicate
-                ? checkingDuplicate && !registerMail.isPending
-                  ? 'Verificando…'
-                  : 'Registrando…'
-                : 'Registrar'}
+              Listo
             </Button>
-          </Box>
+          ) : (
+            <>
+              <Stack
+                spacing={1.5}
+                sx={{
+                  width: '100%',
+                  display: { xs: 'flex', sm: 'none' }
+                }}
+              >
+                <Stack direction="row" spacing={1} sx={{ width: '100%' }}>
+                  <Button
+                    fullWidth
+                    onClick={handleClose}
+                    disabled={registerMail.isPending}
+                    sx={{ py: 1 }}
+                  >
+                    Cancelar
+                  </Button>
+                  <Button
+                    fullWidth
+                    onClick={handleSubmit}
+                    variant="contained"
+                    disabled={submitDisabled}
+                    sx={{ py: 1, fontWeight: 700 }}
+                  >
+                    {registerMail.isPending || checkingDuplicate
+                      ? checkingDuplicate && !registerMail.isPending
+                        ? 'Verificando…'
+                        : 'Registrando…'
+                      : 'Registrar'}
+                  </Button>
+                </Stack>
+                <Button
+                  component={Link}
+                  href="/dashboard/mail/registrar-multiples"
+                  onClick={handleClose}
+                  color="primary"
+                  fullWidth
+                  variant="text"
+                  disabled={registerMail.isPending}
+                  sx={{ fontWeight: 700 }}
+                >
+                  Cargar múltiples
+                </Button>
+              </Stack>
+
+              <Button
+                component={Link}
+                href="/dashboard/mail/registrar-multiples"
+                onClick={handleClose}
+                color="primary"
+                disabled={registerMail.isPending}
+                sx={{ display: { xs: 'none', sm: 'inline-flex' } }}
+              >
+                Cargar múltiples
+              </Button>
+              <Box
+                sx={{
+                  display: { xs: 'none', sm: 'flex' },
+                  gap: 1,
+                  flexWrap: 'wrap',
+                  ml: 'auto'
+                }}
+              >
+                <Button onClick={handleClose} disabled={registerMail.isPending}>
+                  Cancelar
+                </Button>
+                <Button
+                  onClick={handleSubmit}
+                  variant="contained"
+                  disabled={submitDisabled}
+                >
+                  {registerMail.isPending || checkingDuplicate
+                    ? checkingDuplicate && !registerMail.isPending
+                      ? 'Verificando…'
+                      : 'Registrando…'
+                    : 'Registrar'}
+                </Button>
+              </Box>
+            </>
+          )}
         </DialogActions>
       </Dialog>
 

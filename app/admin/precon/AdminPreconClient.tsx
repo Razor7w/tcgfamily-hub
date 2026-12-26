@@ -1,6 +1,12 @@
 'use client'
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
 import CasinoOutlined from '@mui/icons-material/CasinoOutlined'
 import SettingsOutlined from '@mui/icons-material/SettingsOutlined'
 import ContentCopy from '@mui/icons-material/ContentCopy'
@@ -26,6 +32,7 @@ import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import Typography from '@mui/material/Typography'
 import { alpha } from '@mui/material/styles'
 import { AdminStorePageHeading } from '@/components/admin/AdminStorePageHeading'
+import PreconRaffle from '@/admin/precon/PreconRaffle'
 import PreconRoundTimer from '@/admin/precon/PreconRoundTimer'
 import {
   PRECON_DEFAULT_SETTINGS,
@@ -34,17 +41,29 @@ import {
   normalizePreconSettings,
   pairPreconFirstRound,
   pairPreconNextRound,
+  preconSeatPlanError,
   preconSettingsError,
+  preconLayoutLabelFromSizes,
   preconSettingsSizes,
   preconStandings,
+  preconTableSizes,
+  preconTableWinners,
   preconTieOrder,
-  readPreconTableResult,
+  preconUsesSixteenPods,
   withPreconFinished,
   withPreconPoints,
-  type PreconRound,
-  type PreconSettings,
   type PreconTableResult
 } from '@/lib/precon-pairing'
+import {
+  activePreconPlayerIndexes,
+  emptyPreconNames,
+  copyPreconLives,
+  parsePreconSaved,
+  parsePreconTournament,
+  preconTournamentHasContent,
+  resizePreconNames,
+  type SavedPrecon
+} from '@/lib/precon-tournament'
 
 const STORAGE_KEY = 'tcgfamily-hub:precon-round1'
 
@@ -75,33 +94,6 @@ const SAMPLE_NAMES = [
   'Pablo'
 ]
 
-type SavedPrecon = {
-  names: string[]
-  rounds: PreconRound[]
-  settings: PreconSettings
-  closed: boolean
-  tieOrder: number[]
-}
-
-function readTieOrder(value: unknown, count: number): number[] {
-  if (!Array.isArray(value) || value.length !== count)
-    return preconTieOrder(count)
-  const seen = new Set<number>()
-  for (const entry of value) {
-    if (
-      typeof entry !== 'number' ||
-      !Number.isInteger(entry) ||
-      entry < 0 ||
-      entry >= count ||
-      seen.has(entry)
-    ) {
-      return preconTieOrder(count)
-    }
-    seen.add(entry)
-  }
-  return value
-}
-
 function formatWinRate(rate: number): string {
   return `${(rate * 100).toLocaleString('es-CL', {
     minimumFractionDigits: 1,
@@ -109,134 +101,11 @@ function formatWinRate(rate: number): string {
   })}%`
 }
 
-function emptyNames(count: number): string[] {
-  return Array.from({ length: count }, () => '')
-}
-
-function resizeNames(names: readonly string[], count: number): string[] {
-  return [
-    ...names.slice(0, count),
-    ...emptyNames(Math.max(0, count - names.length))
-  ]
-}
-
 function sampleNames(count: number): string[] {
   return Array.from(
     { length: count },
     (_, index) => SAMPLE_NAMES[index] ?? `Jugador ${index + 1}`
   )
-}
-
-function isSeatTable(value: unknown, playerCount: number): value is number[][] {
-  if (!Array.isArray(value) || value.length === 0) return false
-  const seen = new Set<number>()
-  for (const table of value) {
-    if (!Array.isArray(table) || (table.length !== 3 && table.length !== 4)) {
-      return false
-    }
-    for (const seat of table) {
-      if (typeof seat !== 'number' || seat < 0 || seat >= playerCount) {
-        return false
-      }
-      if (seen.has(seat)) return false
-      seen.add(seat)
-    }
-  }
-  return seen.size === playerCount
-}
-
-function parseResults(
-  value: unknown,
-  tables: readonly (readonly number[])[]
-): PreconTableResult[] {
-  const blank = emptyPreconResults(
-    PRECON_DEFAULT_SETTINGS,
-    tables.map(table => table.length)
-  )
-  if (!Array.isArray(value) || value.length !== tables.length) return blank
-  const results = value.map(readPreconTableResult)
-  if (
-    results.some(
-      (result, index) =>
-        result === null || result.points.length !== tables[index]?.length
-    )
-  ) {
-    return blank
-  }
-  return results.filter(
-    (result): result is PreconTableResult => result !== null
-  )
-}
-
-function parseRound(
-  value: unknown,
-  settings: PreconSettings
-): PreconRound | null {
-  if (!value || typeof value !== 'object') return null
-  const record = value as { tables?: unknown; results?: unknown }
-  if (!isSeatTable(record.tables, settings.players)) return null
-  return {
-    tables: record.tables,
-    results: parseResults(record.results, record.tables)
-  }
-}
-
-function parseSaved(raw: string | null): SavedPrecon {
-  const blank: SavedPrecon = {
-    names: emptyNames(PRECON_DEFAULT_SETTINGS.players),
-    rounds: [],
-    settings: PRECON_DEFAULT_SETTINGS,
-    closed: false,
-    tieOrder: preconTieOrder(PRECON_DEFAULT_SETTINGS.players)
-  }
-  if (!raw) return blank
-  try {
-    const parsed = JSON.parse(raw) as Partial<SavedPrecon> & {
-      tables?: unknown
-      results?: unknown
-    }
-    const settings = normalizePreconSettings(parsed.settings)
-    if (!Array.isArray(parsed.names)) {
-      return {
-        ...blank,
-        settings,
-        closed: false,
-        tieOrder: readTieOrder(parsed.tieOrder, settings.players)
-      }
-    }
-    const names = resizeNames(
-      parsed.names.map(name => (typeof name === 'string' ? name : '')),
-      settings.players
-    )
-    const rounds = Array.isArray(parsed.rounds)
-      ? parsed.rounds
-          .map(round => parseRound(round, settings))
-          .filter((round): round is PreconRound => round !== null)
-          .slice(0, settings.rounds)
-      : []
-    if (rounds.length === 0) {
-      const legacy = parseRound(
-        { tables: parsed.tables, results: parsed.results },
-        settings
-      )
-      return {
-        names,
-        rounds: legacy ? [legacy] : [],
-        settings,
-        closed: false,
-        tieOrder: readTieOrder(parsed.tieOrder, settings.players)
-      }
-    }
-    return {
-      names,
-      rounds,
-      settings,
-      closed: parsed.closed === true && rounds.length >= 2,
-      tieOrder: readTieOrder(parsed.tieOrder, settings.players)
-    }
-  } catch {
-    return blank
-  }
 }
 
 const listeners = new Set<() => void>()
@@ -276,8 +145,25 @@ function writeDraft(next: SavedPrecon) {
 
 export default function AdminPreconClient() {
   const raw = useSyncExternalStore(subscribe, readRaw, readServerRaw)
-  const draft = useMemo(() => parseSaved(raw), [raw])
-  const { names, rounds, settings, closed, tieOrder } = draft
+  const draft = useMemo(() => parsePreconSaved(raw), [raw])
+  const { names, rounds, settings, closed, tieOrder, dropped, droppedRound } =
+    draft
+  const activePlayers = useMemo(
+    () => activePreconPlayerIndexes(dropped, settings.players),
+    [dropped, settings.players]
+  )
+  const seatedPlayers = settings.threes * 3 + settings.fours * 4
+  const layoutStale = seatedPlayers !== activePlayers.length
+  const droppedThisRound = useMemo(
+    () =>
+      droppedRound
+        .map((round, index) => ({ round, index }))
+        .filter(entry => entry.round === rounds.length)
+        .map(
+          entry => names[entry.index]?.trim() || `Jugador ${entry.index + 1}`
+        ),
+    [droppedRound, names, rounds.length]
+  )
   const activeRound = rounds[rounds.length - 1] ?? null
   const results = activeRound?.results ?? null
   const roundNumber = rounds.length
@@ -294,6 +180,23 @@ export default function AdminPreconClient() {
     rounds: String(PRECON_DEFAULT_SETTINGS.rounds)
   })
   const [configError, setConfigError] = useState<string | null>(null)
+  const [dropIndex, setDropIndex] = useState<number | null>(null)
+  const [layoutOpen, setLayoutOpen] = useState(false)
+  const [pendingLaunch, setPendingLaunch] = useState<'first' | 'next' | null>(
+    null
+  )
+  const [dropThrees, setDropThrees] = useState('0')
+  const [dropFours, setDropFours] = useState('0')
+  const [dropError, setDropError] = useState<string | null>(null)
+  const [saveState, setSaveState] = useState<
+    'idle' | 'saving' | 'saved' | 'error'
+  >('idle')
+  const hydrated = useRef(false)
+  const dirty = useRef(false)
+  const editedBeforeHydrate = useRef(false)
+  const saveSeq = useRef(0)
+  const saveTimer = useRef<number | null>(null)
+  const lastServerDraft = useRef<SavedPrecon | null>(null)
   const requestedTab = tabOverride ?? (rounds.length > 0 ? rounds.length : 0)
   const tab =
     rounds.length === 0 ? 0 : Math.min(Math.max(requestedTab, 0), rounds.length)
@@ -312,9 +215,29 @@ export default function AdminPreconClient() {
   )
   const canLaunchNext = allFinished && roundNumber < settings.rounds && !closed
   const canClose = !closed && roundNumber >= 2 && allFinished
+  const sixteenPods = preconUsesSixteenPods(
+    activePlayers.length,
+    preconSettingsSizes(settings)
+  )
+  const viewedFinished = Boolean(
+    viewedResults &&
+    viewedResults.length > 0 &&
+    viewedResults.every(result => result.finished)
+  )
+  const tablePrizes = useMemo(
+    () =>
+      sixteenPods && tab >= 2 && viewedFinished && viewedRound
+        ? preconTableWinners(viewedRound, names)
+        : [],
+    [names, sixteenPods, tab, viewedFinished, viewedRound]
+  )
 
   const setDraft = (
-    next: Omit<SavedPrecon, 'tieOrder'> & { tieOrder?: number[] }
+    next: Omit<SavedPrecon, 'tieOrder' | 'dropped' | 'droppedRound'> & {
+      tieOrder?: number[]
+      dropped?: boolean[]
+      droppedRound?: Array<number | null>
+    }
   ) => {
     const count = next.settings.players
     const incoming = next.tieOrder
@@ -324,7 +247,67 @@ export default function AdminPreconClient() {
         : draft.tieOrder.length === count
           ? draft.tieOrder
           : preconTieOrder(count)
-    writeDraft({ ...next, tieOrder })
+    const droppedNext =
+      next.dropped && next.dropped.length === count
+        ? next.dropped
+        : draft.dropped.length === count
+          ? draft.dropped
+          : Array.from({ length: count }, () => false)
+    const droppedRoundNext =
+      next.droppedRound && next.droppedRound.length === count
+        ? next.droppedRound
+        : draft.droppedRound.length === count
+          ? draft.droppedRound
+          : droppedNext.map(flag => (flag ? 0 : null))
+    const saved = {
+      ...next,
+      tieOrder,
+      dropped: droppedNext,
+      droppedRound: droppedRoundNext
+    }
+    writeDraft(saved)
+    if (!hydrated.current) editedBeforeHydrate.current = true
+    persistTournament(saved)
+  }
+
+  const persistTournament = (next: SavedPrecon) => {
+    if (!hydrated.current) return
+    dirty.current = true
+    setSaveState('saving')
+    if (saveTimer.current) window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => {
+      const seq = ++saveSeq.current
+      void fetch('/api/admin/precon/tournament', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...next,
+          previous: lastServerDraft.current
+        })
+      })
+        .then(async response => {
+          if (seq !== saveSeq.current) return
+          const data = (await response.json()) as {
+            tournament?: unknown
+          }
+          if (!response.ok) {
+            setSaveState('error')
+            return
+          }
+          if (data.tournament) {
+            const saved = parsePreconTournament(data.tournament)
+            lastServerDraft.current = saved
+            writeDraft(saved)
+          } else {
+            lastServerDraft.current = next
+          }
+          dirty.current = false
+          setSaveState('saved')
+        })
+        .catch(() => {
+          if (seq === saveSeq.current) setSaveState('error')
+        })
+    }, 400)
   }
 
   useEffect(() => {
@@ -338,13 +321,95 @@ export default function AdminPreconClient() {
     }
     if (JSON.stringify(stored) === JSON.stringify(tieOrder)) return
     writeDraft(draft)
+    persistTournament(draft)
   }, [draft, raw, tieOrder])
 
+  useEffect(() => {
+    let cancelled = false
+    const load = async (force: boolean) => {
+      try {
+        const response = await fetch('/api/admin/precon/tournament', {
+          cache: 'no-store'
+        })
+        const data = (await response.json()) as {
+          tournament?: unknown
+          error?: string
+        }
+        if (cancelled) return
+        if (!response.ok) {
+          setError(data.error ?? 'No se pudo cargar el torneo guardado.')
+          return
+        }
+        if (!force && dirty.current) {
+          if (data.tournament) {
+            const saved = parsePreconTournament(data.tournament)
+            writeDraft(copyPreconLives(parsePreconSaved(readRaw()), saved))
+          }
+          return
+        }
+        if (data.tournament && !editedBeforeHydrate.current) {
+          const saved = parsePreconTournament(data.tournament)
+          lastServerDraft.current = saved
+          writeDraft(saved)
+          setSaveState('saved')
+          return
+        }
+        const local = parsePreconSaved(readRaw())
+        if (!preconTournamentHasContent(local)) {
+          if (data.tournament) {
+            const saved = parsePreconTournament(data.tournament)
+            lastServerDraft.current = saved
+            writeDraft(saved)
+            setSaveState('saved')
+          }
+          return
+        }
+        const upload = await fetch('/api/admin/precon/tournament', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(local)
+        })
+        if (cancelled) return
+        if (!upload.ok) {
+          setSaveState('error')
+          return
+        }
+        const uploaded = (await upload.json()) as { tournament?: unknown }
+        if (uploaded.tournament) {
+          lastServerDraft.current = parsePreconTournament(uploaded.tournament)
+        }
+        dirty.current = false
+        setSaveState('saved')
+      } catch {
+        if (!cancelled) {
+          setError('No se pudo cargar el torneo guardado.')
+        }
+      } finally {
+        if (!cancelled) hydrated.current = true
+      }
+    }
+    void load(true)
+    const poll = window.setInterval(() => {
+      void load(false)
+    }, 4000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load(false)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      window.clearInterval(poll)
+      document.removeEventListener('visibilitychange', onVisible)
+      if (saveTimer.current) window.clearTimeout(saveTimer.current)
+    }
+  }, [])
+
   const trimmed = useMemo(() => names.map(name => name.trim()), [names])
-  const ready = trimmed.every(name => name.length > 0)
+  const ready = activePlayers.every(index => (trimmed[index] ?? '').length > 0)
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const name of trimmed) {
+    for (const index of activePlayers) {
+      const name = trimmed[index] ?? ''
       if (!name) continue
       const key = name.toLocaleLowerCase('es')
       counts.set(key, (counts.get(key) ?? 0) + 1)
@@ -352,19 +417,24 @@ export default function AdminPreconClient() {
     return [...counts.entries()]
       .filter(([, count]) => count > 1)
       .map(([name]) => name)
-  }, [trimmed])
+  }, [activePlayers, trimmed])
 
-  const commitRound = () => {
-    const sizes = preconSettingsSizes(settings)
+  const commitRound = (settingsNext = settings) => {
+    const sizes = preconSettingsSizes(settingsNext)
     try {
       setDraft({
         names,
-        settings,
+        settings: settingsNext,
         closed: false,
         rounds: [
           {
-            tables: pairPreconFirstRound(names, settings, sizes),
-            results: emptyPreconResults(settings, sizes)
+            tables: pairPreconFirstRound(
+              names,
+              settingsNext,
+              sizes,
+              activePlayers
+            ),
+            results: emptyPreconResults(settingsNext, sizes)
           }
         ]
       })
@@ -382,9 +452,27 @@ export default function AdminPreconClient() {
     }
   }
 
+  const openLayoutForLaunch = (kind: 'first' | 'next') => {
+    const remaining = activePlayers.length
+    const sizes = preconTableSizes(remaining)
+    setPendingLaunch(kind)
+    setDropThrees(String(sizes.filter(seats => seats === 3).length))
+    setDropFours(String(sizes.filter(seats => seats === 4).length))
+    setDropError(
+      sizes.length === 0
+        ? `Con ${remaining} jugadores no se pueden armar mesas de 3 y de 4.`
+        : null
+    )
+    setLayoutOpen(true)
+  }
+
   const assignRound = () => {
     if (hasScores) {
       setReshuffleOpen(true)
+      return
+    }
+    if (layoutStale || droppedThisRound.length > 0) {
+      openLayoutForLaunch('first')
       return
     }
     commitRound()
@@ -401,12 +489,20 @@ export default function AdminPreconClient() {
   }
 
   const clearAll = () => {
+    const sizes = preconTableSizes(settings.players)
+    const settingsNext = {
+      ...settings,
+      threes: sizes.filter(seats => seats === 3).length,
+      fours: sizes.filter(seats => seats === 4).length
+    }
     setDraft({
-      names: emptyNames(settings.players),
+      names: emptyPreconNames(settings.players),
       rounds: [],
-      settings,
+      settings: settingsNext,
       closed: false,
-      tieOrder: preconTieOrder(settings.players)
+      tieOrder: preconTieOrder(settings.players),
+      dropped: Array.from({ length: settings.players }, () => false),
+      droppedRound: Array.from({ length: settings.players }, () => null)
     })
     setError(null)
     setTabOverride(0)
@@ -436,34 +532,63 @@ export default function AdminPreconClient() {
     }
     const settingsNext = normalizePreconSettings(next)
     setDraft({
-      names: resizeNames(names, settingsNext.players),
+      names: resizePreconNames(names, settingsNext.players),
       rounds: [],
       settings: settingsNext,
-      closed: false
+      closed: false,
+      dropped: Array.from({ length: settingsNext.players }, () => false),
+      droppedRound: Array.from({ length: settingsNext.players }, () => null)
     })
     setTabOverride(0)
     setConfigError(null)
     setConfigOpen(false)
   }
 
-  const launchNext = () => {
-    const sizes = preconSettingsSizes(settings)
+  const openDrop = (index: number) => {
+    if (closed || dropped[index] === true) return
+    setDropIndex(index)
+    setDropError(null)
+  }
+
+  const confirmDrop = () => {
+    if (dropIndex === null) return
+    const nextDropped = dropped.map((flag, index) =>
+      index === dropIndex ? true : flag
+    )
+    const nextDroppedRound = droppedRound.map((round, index) =>
+      index === dropIndex ? rounds.length : round
+    )
+    setDraft({
+      names,
+      rounds,
+      settings,
+      closed,
+      dropped: nextDropped,
+      droppedRound: nextDroppedRound
+    })
+    setDropIndex(null)
+    setError(null)
+  }
+
+  const launchNext = (settingsNext = settings) => {
+    const sizes = preconSettingsSizes(settingsNext)
     try {
       setDraft({
         names,
-        settings,
+        settings: settingsNext,
         closed: false,
         rounds: [
           ...rounds,
           {
             tables: pairPreconNextRound(
               rounds,
-              settings,
+              settingsNext,
               sizes,
               names,
-              tieOrder
+              tieOrder,
+              activePlayers
             ),
-            results: emptyPreconResults(settings, sizes)
+            results: emptyPreconResults(settingsNext, sizes)
           }
         ]
       })
@@ -471,6 +596,8 @@ export default function AdminPreconClient() {
       setTableFilter('all')
       setReportView(false)
       setTabOverride(rounds.length + 1)
+      setLayoutOpen(false)
+      setPendingLaunch(null)
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -478,6 +605,37 @@ export default function AdminPreconClient() {
           : 'No se pudo lanzar la siguiente ronda.'
       )
     }
+  }
+
+  const requestLaunchNext = () => {
+    if (layoutStale || droppedThisRound.length > 0) {
+      openLayoutForLaunch('next')
+      return
+    }
+    launchNext()
+  }
+
+  const confirmLayoutAndLaunch = () => {
+    const threes = Number(dropThrees)
+    const fours = Number(dropFours)
+    const invalid = preconSeatPlanError(activePlayers.length, threes, fours)
+    if (invalid) {
+      setDropError(invalid)
+      return
+    }
+    const settingsNext = {
+      ...settings,
+      threes,
+      fours,
+      players: settings.players
+    }
+    if (pendingLaunch === 'first') {
+      commitRound(settingsNext)
+      setLayoutOpen(false)
+      setPendingLaunch(null)
+      return
+    }
+    launchNext(settingsNext)
   }
 
   const updateResult = (tableIndex: number, next: PreconTableResult) => {
@@ -500,8 +658,8 @@ export default function AdminPreconClient() {
   }
 
   const standings = useMemo(
-    () => preconStandings(rounds, names, tieOrder),
-    [names, rounds, tieOrder]
+    () => preconStandings(rounds, names, tieOrder, dropped),
+    [dropped, names, rounds, tieOrder]
   )
 
   const closeTournament = () => {
@@ -525,8 +683,18 @@ export default function AdminPreconClient() {
       })
       lines.push('')
     })
+    if (tablePrizes.length > 0) {
+      lines.push('*Premios*')
+      for (const prize of tablePrizes) {
+        lines.push(
+          prize.tied
+            ? `Mesa ${prize.tableIndex + 1}: empate`
+            : `Mesa ${prize.tableIndex + 1}: ${prize.name}`
+        )
+      }
+    }
     return lines.join('\n').trim()
-  }, [names, tab, viewedTables])
+  }, [names, tab, tablePrizes, viewedTables])
 
   const copyShareText = async () => {
     try {
@@ -574,6 +742,8 @@ export default function AdminPreconClient() {
                 spacing={1}
                 alignItems="center"
                 justifyContent="space-between"
+                flexWrap="wrap"
+                useFlexGap
               >
                 <Typography
                   variant="h4"
@@ -582,13 +752,21 @@ export default function AdminPreconClient() {
                 >
                   Precon
                 </Typography>
-                <Button
-                  variant="outlined"
-                  startIcon={<SettingsOutlined />}
-                  onClick={openConfig}
-                >
-                  Configuración
-                </Button>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                  <PreconRaffle
+                    players={activePlayers.map(index => ({
+                      index,
+                      name: names[index]?.trim() || `Jugador ${index + 1}`
+                    }))}
+                  />
+                  <Button
+                    variant="outlined"
+                    startIcon={<SettingsOutlined />}
+                    onClick={openConfig}
+                  >
+                    Configuración
+                  </Button>
+                </Stack>
               </Stack>
               <Typography
                 variant="body2"
@@ -596,9 +774,25 @@ export default function AdminPreconClient() {
                 sx={{ mt: 0.75, maxWidth: 560, lineHeight: 1.6 }}
               >
                 Antes de empezar eliges las mesas de 3 y de 4. Con eso quedan
-                los {settings.players} jugadores. En cada mesa anota los puntos
-                a mano y finaliza la mesa. Con dos rondas terminadas puedes
-                cerrar el torneo.
+                los {activePlayers.length} jugadores. En cada mesa anota los
+                puntos a mano y finaliza la mesa. Con dos rondas terminadas
+                puedes cerrar el torneo.
+                {sixteenPods
+                  ? ' Con 16 jugadores, la primera ronda es al azar. Después se sientan juntos quienes sacaron 3, 2, 1 y 0: mesa 1 los 3, mesa 2 los 2, mesa 3 los 1 y mesa 4 los 0. Al terminar esa ronda se premia al ganador de cada mesa.'
+                  : ''}
+              </Typography>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: 'block', mt: 0.75 }}
+              >
+                {saveState === 'saving'
+                  ? 'Guardando el torneo…'
+                  : saveState === 'saved'
+                    ? 'Torneo guardado. Las mesas llevan las vidas en el enlace público.'
+                    : saveState === 'error'
+                      ? 'No se pudo guardar el torneo en la tienda.'
+                      : 'El torneo se guarda en la tienda para verlo desde otro dispositivo.'}
               </Typography>
             </Box>
           </Stack>
@@ -629,18 +823,31 @@ export default function AdminPreconClient() {
                 }}
               >
                 {names.map((name, index) => (
-                  <TextField
-                    key={index}
-                    label={`Jugador ${index + 1}`}
-                    value={name}
-                    onChange={event => {
-                      const next = [...names]
-                      next[index] = event.target.value
-                      setDraft({ names: next, rounds, settings, closed })
-                    }}
-                    fullWidth
-                    autoComplete="off"
-                  />
+                  <Stack key={index} direction="row" spacing={1}>
+                    <TextField
+                      label={
+                        dropped[index]
+                          ? `Jugador ${index + 1} · de baja`
+                          : `Jugador ${index + 1}`
+                      }
+                      value={name}
+                      disabled={dropped[index] === true}
+                      onChange={event => {
+                        const next = [...names]
+                        next[index] = event.target.value
+                        setDraft({ names: next, rounds, settings, closed })
+                      }}
+                      fullWidth
+                      autoComplete="off"
+                    />
+                    <Button
+                      color="inherit"
+                      disabled={closed || dropped[index] === true}
+                      onClick={() => openDrop(index)}
+                    >
+                      Baja
+                    </Button>
+                  </Stack>
                 ))}
               </Box>
 
@@ -686,8 +893,10 @@ export default function AdminPreconClient() {
                 color="text.secondary"
                 sx={{ display: 'block', mt: 1.5 }}
               >
-                El sorteo queda guardado en este navegador. Si cambias de
-                computador hay que anotarlo de nuevo.
+                Quedan {activePlayers.length} jugadores ·{' '}
+                {preconLayoutLabelFromSizes(preconSettingsSizes(settings))}. El
+                torneo se guarda en la tienda y se puede abrir desde otro
+                dispositivo.
               </Typography>
             </Paper>
           ) : (
@@ -699,9 +908,18 @@ export default function AdminPreconClient() {
                 justifyContent="space-between"
                 sx={{ mb: 1.5 }}
               >
-                <Typography variant="h6" sx={{ fontWeight: 800 }}>
-                  Ronda {tab}
-                </Typography>
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 800 }}>
+                    Ronda {tab}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    {activePlayers.length} jugadores ·{' '}
+                    {preconLayoutLabelFromSizes(preconSettingsSizes(settings))}
+                    {sixteenPods && tab >= 2
+                      ? ' · mesa 1 los 3, mesa 2 los 2, mesa 3 los 1, mesa 4 los 0'
+                      : ''}
+                  </Typography>
+                </Box>
                 <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
                   {canClose ? (
                     <Button
@@ -718,7 +936,7 @@ export default function AdminPreconClient() {
                     </Button>
                   ) : null}
                   {editingRound && canLaunchNext ? (
-                    <Button variant="contained" onClick={launchNext}>
+                    <Button variant="contained" onClick={requestLaunchNext}>
                       Lanzar ronda {roundNumber + 1}
                     </Button>
                   ) : null}
@@ -744,6 +962,12 @@ export default function AdminPreconClient() {
               {error ? (
                 <Alert severity="error" sx={{ mb: 1.5 }}>
                   {error}
+                </Alert>
+              ) : null}
+              {editingRound && droppedThisRound.length > 0 ? (
+                <Alert severity="warning" sx={{ mb: 1.5 }}>
+                  En esta ronda se dio de baja {droppedThisRound.join(', ')}.
+                  Las mesas se reordenan al lanzar la siguiente ronda.
                 </Alert>
               ) : null}
               {viewedTables && viewedResults ? (
@@ -835,9 +1059,24 @@ export default function AdminPreconClient() {
                                     : 'divider'
                                 }}
                               >
-                                <Typography sx={{ fontWeight: 800, mb: 1.5 }}>
-                                  Mesa {tableIndex + 1}
-                                </Typography>
+                                <Stack
+                                  direction="row"
+                                  sx={{
+                                    alignItems: 'baseline',
+                                    justifyContent: 'space-between',
+                                    mb: 1.5
+                                  }}
+                                >
+                                  <Typography sx={{ fontWeight: 800 }}>
+                                    Mesa {tableIndex + 1}
+                                  </Typography>
+                                  <Typography
+                                    variant="caption"
+                                    color="text.secondary"
+                                  >
+                                    Vida
+                                  </Typography>
+                                </Stack>
                                 <Stack spacing={1.5}>
                                   {seats.map((playerIndex, seat) => (
                                     <Stack
@@ -847,39 +1086,93 @@ export default function AdminPreconClient() {
                                       alignItems="center"
                                       justifyContent="space-between"
                                     >
-                                      <Typography
+                                      <Stack
+                                        direction="row"
+                                        spacing={1}
                                         sx={{
-                                          fontWeight: 700,
-                                          lineHeight: 1.3
+                                          alignItems: 'center',
+                                          minWidth: 0
                                         }}
                                       >
-                                        {seat + 1}.-{' '}
-                                        {names[playerIndex]?.trim() ||
-                                          'Sin nombre'}
-                                      </Typography>
-                                      <TextField
-                                        type="number"
-                                        size="small"
-                                        label="Puntos"
-                                        disabled={
-                                          !editingRound ||
-                                          result.finished ||
-                                          closed
-                                        }
-                                        value={result.points[seat] ?? 0}
-                                        onChange={event => {
-                                          updateResult(
-                                            tableIndex,
-                                            withPreconPoints(
-                                              result,
-                                              seat,
-                                              Number(event.target.value)
+                                        <Typography
+                                          sx={{
+                                            fontWeight: 700,
+                                            lineHeight: 1.3
+                                          }}
+                                        >
+                                          {seat + 1}.-{' '}
+                                          {names[playerIndex]?.trim() ||
+                                            'Sin nombre'}
+                                          {dropped[playerIndex]
+                                            ? ' · de baja'
+                                            : ''}
+                                        </Typography>
+                                        {editingRound &&
+                                        !closed &&
+                                        dropped[playerIndex] !== true ? (
+                                          <Button
+                                            size="small"
+                                            color="inherit"
+                                            onClick={() =>
+                                              openDrop(playerIndex)
+                                            }
+                                          >
+                                            Baja
+                                          </Button>
+                                        ) : null}
+                                      </Stack>
+                                      <Stack
+                                        direction="row"
+                                        spacing={1}
+                                        sx={{ alignItems: 'center' }}
+                                      >
+                                        <Typography
+                                          variant="body2"
+                                          color="text.secondary"
+                                          sx={{
+                                            minWidth: 52,
+                                            textAlign: 'right',
+                                            fontWeight: 700
+                                          }}
+                                        >
+                                          {result.lives[seat] ?? 40}
+                                          {Math.max(
+                                            0,
+                                            ...(result.commanderDamage[seat] ??
+                                              [])
+                                          ) > 0
+                                            ? ` · cmd ${Math.max(
+                                                0,
+                                                ...(result.commanderDamage[
+                                                  seat
+                                                ] ?? [])
+                                              )}`
+                                            : ''}
+                                        </Typography>
+                                        <TextField
+                                          type="number"
+                                          size="small"
+                                          label="Puntos"
+                                          disabled={
+                                            !editingRound ||
+                                            result.finished ||
+                                            closed
+                                          }
+                                          value={result.points[seat] ?? 0}
+                                          onChange={event => {
+                                            updateResult(
+                                              tableIndex,
+                                              withPreconPoints(
+                                                result,
+                                                seat,
+                                                Number(event.target.value)
+                                              )
                                             )
-                                          )
-                                        }}
-                                        sx={{ width: 112 }}
-                                        slotProps={{ htmlInput: { min: 0 } }}
-                                      />
+                                          }}
+                                          sx={{ width: 112 }}
+                                          slotProps={{ htmlInput: { min: 0 } }}
+                                        />
+                                      </Stack>
                                     </Stack>
                                   ))}
                                 </Stack>
@@ -918,6 +1211,26 @@ export default function AdminPreconClient() {
                           })}
                         </Box>
                       )}
+                      {tablePrizes.length > 0 ? (
+                        <Paper
+                          variant="outlined"
+                          sx={{ p: 2, borderRadius: 3 }}
+                        >
+                          <Typography sx={{ fontWeight: 800, mb: 1.25 }}>
+                            Ganadores de cada mesa
+                          </Typography>
+                          <Stack spacing={0.75}>
+                            {tablePrizes.map(prize => (
+                              <Typography key={prize.tableIndex}>
+                                Mesa {prize.tableIndex + 1}:{' '}
+                                {prize.tied
+                                  ? 'empate, sin ganador único'
+                                  : prize.name}
+                              </Typography>
+                            ))}
+                          </Stack>
+                        </Paper>
+                      ) : null}
                       <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
                         <Typography sx={{ fontWeight: 800, mb: 1.25 }}>
                           {closed ? 'Standing final' : 'Standing'}
@@ -1013,13 +1326,31 @@ export default function AdminPreconClient() {
                             </Typography>
                             <Stack spacing={0.5}>
                               {seats.map((playerIndex, seat) => (
-                                <Typography
+                                <Stack
                                   key={playerIndex}
-                                  sx={{ fontWeight: 700, lineHeight: 1.4 }}
+                                  direction="row"
+                                  spacing={1}
+                                  sx={{ alignItems: 'center' }}
                                 >
-                                  {seat + 1}.-{' '}
-                                  {names[playerIndex]?.trim() || 'Sin nombre'}
-                                </Typography>
+                                  <Typography
+                                    sx={{ fontWeight: 700, lineHeight: 1.4 }}
+                                  >
+                                    {seat + 1}.-{' '}
+                                    {names[playerIndex]?.trim() || 'Sin nombre'}
+                                    {dropped[playerIndex] ? ' · de baja' : ''}
+                                  </Typography>
+                                  {editingRound &&
+                                  !closed &&
+                                  dropped[playerIndex] !== true ? (
+                                    <Button
+                                      size="small"
+                                      color="inherit"
+                                      onClick={() => openDrop(playerIndex)}
+                                    >
+                                      Baja
+                                    </Button>
+                                  ) : null}
+                                </Stack>
                               ))}
                             </Stack>
                           </Paper>
@@ -1030,7 +1361,7 @@ export default function AdminPreconClient() {
                 </Stack>
               ) : (
                 <Alert severity="info">
-                  Todavía no hay mesas. Anota a los {settings.players} en
+                  Todavía no hay mesas. Anota a los {activePlayers.length} en
                   Jugadores y asigna la ronda.
                 </Alert>
               )}
@@ -1120,6 +1451,94 @@ export default function AdminPreconClient() {
             </Button>
           </DialogActions>
         </Dialog>
+        <Dialog
+          open={dropIndex !== null}
+          onClose={() => setDropIndex(null)}
+          fullWidth
+        >
+          <DialogTitle>Dar de baja</DialogTitle>
+          <DialogContent>
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <DialogContentText>
+                {dropIndex !== null
+                  ? `${names[dropIndex]?.trim() || 'Este jugador'} sale del torneo. La ronda actual sigue igual. Antes de lanzar la siguiente te pediré las mesas de 3 y de 4.`
+                  : ''}
+              </DialogContentText>
+            </Stack>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setDropIndex(null)}>Cancelar</Button>
+            <Button variant="contained" onClick={confirmDrop}>
+              Dar de baja
+            </Button>
+          </DialogActions>
+        </Dialog>
+        <Dialog
+          open={layoutOpen}
+          onClose={() => {
+            setLayoutOpen(false)
+            setPendingLaunch(null)
+          }}
+          fullWidth
+        >
+          <DialogTitle>Reordenar mesas</DialogTitle>
+          <DialogContent>
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <Alert severity="warning">
+                {droppedThisRound.length > 0
+                  ? `En esta ronda se dio de baja ${droppedThisRound.join(', ')}. Quedan ${activePlayers.length} jugadores.`
+                  : `Quedan ${activePlayers.length} jugadores y las mesas actuales ya no calzan.`}
+              </Alert>
+              <DialogContentText>
+                {pendingLaunch === 'first'
+                  ? 'Elige las mesas de 3 y de 4 para armar la ronda.'
+                  : 'Elige las mesas de 3 y de 4 para la siguiente ronda.'}
+              </DialogContentText>
+              <TextField
+                label="Mesas de 3"
+                type="number"
+                value={dropThrees}
+                onChange={event => {
+                  setDropThrees(event.target.value)
+                  setDropError(null)
+                }}
+                fullWidth
+                slotProps={{ htmlInput: { min: 0, step: 1 } }}
+              />
+              <TextField
+                label="Mesas de 4"
+                type="number"
+                value={dropFours}
+                onChange={event => {
+                  setDropFours(event.target.value)
+                  setDropError(null)
+                }}
+                fullWidth
+                slotProps={{ htmlInput: { min: 0, step: 1 } }}
+              />
+              {dropError ? <Alert severity="error">{dropError}</Alert> : null}
+            </Stack>
+          </DialogContent>
+          <DialogActions>
+            <Button
+              onClick={() => {
+                setLayoutOpen(false)
+                setPendingLaunch(null)
+              }}
+            >
+              Cancelar
+            </Button>
+            <Button
+              variant="contained"
+              onClick={confirmLayoutAndLaunch}
+              disabled={preconTableSizes(activePlayers.length).length === 0}
+            >
+              {pendingLaunch === 'first'
+                ? 'Armar mesas y sortear'
+                : 'Armar mesas y lanzar'}
+            </Button>
+          </DialogActions>
+        </Dialog>
         <Dialog open={reshuffleOpen} onClose={() => setReshuffleOpen(false)}>
           <DialogTitle>Volver a sortear</DialogTitle>
           <DialogContent>
@@ -1130,7 +1549,17 @@ export default function AdminPreconClient() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setReshuffleOpen(false)}>Cancelar</Button>
-            <Button variant="contained" onClick={commitRound}>
+            <Button
+              variant="contained"
+              onClick={() => {
+                setReshuffleOpen(false)
+                if (layoutStale || droppedThisRound.length > 0) {
+                  openLayoutForLaunch('first')
+                  return
+                }
+                commitRound()
+              }}
+            >
               Sortear
             </Button>
           </DialogActions>

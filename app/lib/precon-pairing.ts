@@ -179,10 +179,32 @@ export function preconSettingsError(input: {
   return null
 }
 
-/** Puntos anotados a mano en cada asiento. */
+export const PRECON_STARTING_LIFE = 40
+export const PRECON_LIFE_MIN = -99
+export const PRECON_LIFE_MAX = 999
+export const PRECON_COMMANDER_DAMAGE_MAX = 99
+export const PRECON_COMMANDER_LETHAL = 21
+
+/** Puntos anotados a mano en cada asiento, vidas y daño de comandante. */
 export type PreconTableResult = {
   points: number[]
   finished: boolean
+  lives: number[]
+  commanderDamage: number[][]
+}
+
+export function emptyPreconCommanderDamage(seats: number): number[][] {
+  return Array.from({ length: seats }, () =>
+    Array.from({ length: seats }, () => 0)
+  )
+}
+
+export function preconStartingLives(seats: number): number[] {
+  return Array.from({ length: seats }, () => PRECON_STARTING_LIFE)
+}
+
+export function clampPreconLife(value: number): number {
+  return Math.min(PRECON_LIFE_MAX, Math.max(PRECON_LIFE_MIN, value))
 }
 
 function emptyPoints(seats: number): number[] {
@@ -200,8 +222,44 @@ export function emptyPreconResults(
 ): PreconTableResult[] {
   return sizes.map(seats => ({
     points: emptyPoints(seats),
-    finished: false
+    finished: false,
+    lives: preconStartingLives(seats),
+    commanderDamage: emptyPreconCommanderDamage(seats)
   }))
+}
+
+function seatCommanderDamage(value: unknown, seats: number): number[][] {
+  const fallback = emptyPreconCommanderDamage(seats)
+  if (!Array.isArray(value) || value.length !== seats) return fallback
+  const damage: number[][] = []
+  for (const row of value) {
+    if (!Array.isArray(row) || row.length !== seats) return fallback
+    const next: number[] = []
+    for (const entry of row) {
+      if (
+        typeof entry !== 'number' ||
+        !Number.isInteger(entry) ||
+        entry < 0 ||
+        entry > PRECON_COMMANDER_DAMAGE_MAX
+      ) {
+        return fallback
+      }
+      next.push(entry)
+    }
+    damage.push(next)
+  }
+  return damage
+}
+
+function seatLives(value: unknown, seats: number): number[] {
+  const fallback = preconStartingLives(seats)
+  if (!Array.isArray(value) || value.length !== seats) return fallback
+  const lives: number[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'number' || !Number.isInteger(entry)) return fallback
+    lives.push(clampPreconLife(entry))
+  }
+  return lives
 }
 
 function seatPoints(value: unknown): number[] | null {
@@ -273,6 +331,8 @@ export function readPreconTableResult(
   const record = value as {
     points?: unknown
     finished?: unknown
+    lives?: unknown
+    commanderDamage?: unknown
     kills?: unknown
     winner?: unknown
     tied?: unknown
@@ -283,7 +343,12 @@ export function readPreconTableResult(
   if (record.finished !== undefined && typeof record.finished !== 'boolean') {
     return null
   }
-  return { points, finished: record.finished === true }
+  return {
+    points,
+    finished: record.finished === true,
+    lives: seatLives(record.lives, points.length),
+    commanderDamage: seatCommanderDamage(record.commanderDamage, points.length)
+  }
 }
 
 export function preconSeatPoints(
@@ -338,7 +403,8 @@ export type PreconStandingRow = {
 export function preconStandings(
   rounds: readonly PreconRound[],
   names: readonly string[],
-  tieOrder: readonly number[] = []
+  tieOrder: readonly number[] = [],
+  dropped: readonly boolean[] = []
 ): PreconStandingRow[] {
   const rows = new Map<
     number,
@@ -419,6 +485,7 @@ export function preconStandings(
       matches: row.matches,
       winRate: row.winRate
     }))
+    .filter(row => dropped[row.playerIndex] !== true)
 }
 
 /** Mesa 1 es la más alta. Se mira la última ronda y, si sigue el empate, la anterior. */
@@ -481,19 +548,20 @@ function randomInt(exclusiveMax: number): number {
 export function pairPreconFirstRound(
   names: readonly string[],
   settings: PreconSettings = PRECON_DEFAULT_SETTINGS,
-  sizes: readonly number[] = preconSettingsSizes(settings)
+  sizes: readonly number[] = preconSettingsSizes(settings),
+  playerIndexes: readonly number[] = names.map((_, index) => index)
 ): number[][] {
   const cleaned = names.map(name => name.trim())
   if (
-    cleaned.length !== settings.players ||
-    cleaned.some(name => name.length === 0)
+    playerIndexes.length === 0 ||
+    playerIndexes.some(index => !cleaned[index])
   ) {
     throw new Error(
-      `Hacen falta ${settings.players} nombres para armar la primera ronda.`
+      `Hacen falta ${playerIndexes.length} nombres para armar la primera ronda.`
     )
   }
 
-  const order = cleaned.map((_, index) => index)
+  const order = [...playerIndexes]
   for (let i = order.length - 1; i > 0; i -= 1) {
     const j = randomInt(i + 1)
     const current = order[i]
@@ -504,7 +572,7 @@ export function pairPreconFirstRound(
   const tables: number[][] = []
   let cursor = 0
   if (
-    sizes.reduce((sum, seats) => sum + seats, 0) !== settings.players ||
+    sizes.reduce((sum, seats) => sum + seats, 0) !== order.length ||
     sizes.some(
       seats => seats !== PRECON_TABLE_SIZE && seats !== PRECON_SMALL_TABLE_SIZE
     )
@@ -519,8 +587,95 @@ export function pairPreconFirstRound(
   return tables
 }
 
+/** 16 jugadores en 4 mesas de 4: la ronda siguiente se arma por el puntaje anterior. */
+export function preconUsesSixteenPods(
+  playerCount: number,
+  sizes: readonly number[]
+): boolean {
+  return (
+    playerCount === 16 &&
+    sizes.length === 4 &&
+    sizes.every(seats => seats === PRECON_TABLE_SIZE)
+  )
+}
+
+function preconPreviousRoundPoints(
+  round: PreconRound,
+  playerIndexes: readonly number[]
+): Map<number, number> {
+  const points = new Map<number, number>()
+  for (const index of playerIndexes) points.set(index, 0)
+  round.tables.forEach((seats, tableIndex) => {
+    const result = round.results[tableIndex]
+    seats.forEach((playerIndex, seat) => {
+      if (!points.has(playerIndex)) return
+      points.set(playerIndex, result?.points[seat] ?? 0)
+    })
+  })
+  return points
+}
+
 /**
- * Desde la segunda ronda, la mesa de 4 va primero si hay una.
+ * Mesa 1: quienes sacaron 3. Mesa 2: 2. Mesa 3: 1. Mesa 4: 0.
+ * Si el puntaje no deja 4 en cada grupo, se sientan de mayor a menor.
+ */
+function pairPreconSixteenByScore(
+  previous: PreconRound,
+  playerIndexes: readonly number[],
+  tieOrder: readonly number[]
+): number[][] {
+  const points = preconPreviousRoundPoints(previous, playerIndexes)
+  const buckets = [3, 2, 1, 0].map(score =>
+    playerIndexes.filter(index => points.get(index) === score)
+  )
+  if (buckets.every(bucket => bucket.length === PRECON_TABLE_SIZE)) {
+    return buckets.map(bucket => shufflePreconPlayers(bucket))
+  }
+  const ranked = [...playerIndexes].sort((left, right) => {
+    const delta = (points.get(right) ?? 0) - (points.get(left) ?? 0)
+    if (delta !== 0) return delta
+    return comparePreconTieOrder(left, right, tieOrder)
+  })
+  return [0, 4, 8, 12].map(start =>
+    shufflePreconPlayers(ranked.slice(start, start + 4))
+  )
+}
+
+export type PreconTableWinner = {
+  tableIndex: number
+  playerIndex: number | null
+  name: string
+  points: number
+  tied: boolean
+}
+
+/** Gana la mesa quien queda solo con el puntaje más alto. */
+export function preconTableWinners(
+  round: PreconRound,
+  names: readonly string[]
+): PreconTableWinner[] {
+  return round.tables.map((seats, tableIndex) => {
+    const result = round.results[tableIndex]
+    const scores = seats.map((_, seat) => result?.points[seat] ?? 0)
+    const top = scores.length === 0 ? 0 : Math.max(...scores)
+    const leaders = seats.filter((_, seat) => scores[seat] === top)
+    const tied = leaders.length !== 1
+    const playerIndex = tied ? null : (leaders[0] ?? null)
+    return {
+      tableIndex,
+      playerIndex,
+      name:
+        playerIndex === null ? '' : names[playerIndex]?.trim() || 'Sin nombre',
+      points: top,
+      tied
+    }
+  })
+}
+
+/**
+ * Con 16 jugadores en 4 mesas de 4, desde la segunda ronda se agrupa
+ * por el puntaje de la ronda anterior: 3, 2, 1 y 0.
+ * En el resto de formatos, la mesa de 4 va primero si hay una.
  * La mesa 1 sienta a los de más puntos. Las demás salen al azar,
  * evitando rivales que ya compartieron mesa.
  */
@@ -529,7 +684,11 @@ export function pairPreconNextRound(
   settings: PreconSettings = PRECON_DEFAULT_SETTINGS,
   sizes: readonly number[] = preconSettingsSizes(settings),
   names: readonly string[] = [],
-  tieOrder: readonly number[] = []
+  tieOrder: readonly number[] = [],
+  playerIndexes: readonly number[] = Array.from(
+    { length: settings.players },
+    (_, index) => index
+  )
 ): number[][] {
   if (rounds.length === 0) {
     throw new Error('No hay una ronda anterior para continuar.')
@@ -543,7 +702,7 @@ export function pairPreconNextRound(
     )
   }
   if (
-    sizes.reduce((sum, seats) => sum + seats, 0) !== settings.players ||
+    sizes.reduce((sum, seats) => sum + seats, 0) !== playerIndexes.length ||
     sizes.some(
       seats => seats !== PRECON_TABLE_SIZE && seats !== PRECON_SMALL_TABLE_SIZE
     )
@@ -551,17 +710,28 @@ export function pairPreconNextRound(
     throw new Error('Las mesas tienen que ser de 3 o de 4 y cubrir a todos.')
   }
 
+  if (preconUsesSixteenPods(playerIndexes.length, sizes)) {
+    const previous = rounds[rounds.length - 1]
+    if (!previous) {
+      throw new Error('No hay una ronda anterior para continuar.')
+    }
+    return pairPreconSixteenByScore(previous, playerIndexes, tieOrder)
+  }
+
   const orderedSizes = [
     ...sizes.filter(seats => seats === PRECON_TABLE_SIZE),
     ...sizes.filter(seats => seats === PRECON_SMALL_TABLE_SIZE)
   ]
+  const active = new Set(playerIndexes)
   const ranked = preconStandings(
     rounds,
     Array.from({ length: settings.players }, (_, index) => names[index] ?? ''),
     tieOrder
-  ).map(row => row.playerIndex)
+  )
+    .map(row => row.playerIndex)
+    .filter(index => active.has(index))
   const seen = new Set(ranked)
-  for (let index = 0; index < settings.players; index += 1) {
+  for (const index of playerIndexes) {
     if (!seen.has(index)) ranked.push(index)
   }
 
