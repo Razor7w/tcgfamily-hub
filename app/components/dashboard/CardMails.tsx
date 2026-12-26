@@ -13,6 +13,7 @@ import IconButton from '@mui/material/IconButton'
 import { Box, Chip, CircularProgress, Stack } from '@mui/material'
 import { CalendarMonth, Comment } from '@mui/icons-material'
 import ButtonBarCode from '../molecule/ButtonBarCode'
+import CopyMailWhatsAppButton from '@/components/mails/CopyMailWhatsAppButton'
 import { useMyMails } from '@/hooks/useMails'
 import { useSession } from 'next-auth/react'
 import { getMailStatusChip } from '@/lib/mail-status'
@@ -203,6 +204,12 @@ export default function CardMails() {
                     </IconButton>
                   )}
 
+                  <CopyMailWhatsAppButton
+                    mailId={mail._id}
+                    code={mail.code}
+                    statusLabel={status.label}
+                    variant="icon"
+                  />
                   <ButtonBarCode id={mail.code ?? mail._id} />
                 </Stack>
               </Stack>

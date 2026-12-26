@@ -34,6 +34,7 @@ import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import ButtonBarCode from '@/components/molecule/ButtonBarCode'
 import RegisterMailDialog from '@/components/mails/RegisterMailDialog'
 import MailFlowExplainer from '@/components/mails/MailFlowExplainer'
+import CopyMailWhatsAppButton from '@/components/mails/CopyMailWhatsAppButton'
 import { getMailStatusChip } from '@/lib/mail-status'
 import { getMailStoreWaitDays } from '@/lib/mail-store-days'
 import {
@@ -538,13 +539,24 @@ function MailDashboardCard({
               ) : null}
             </Box>
           </Stack>
-          <Box sx={{ flexShrink: 0, width: { xs: '100%', sm: 'auto' } }}>
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={1}
+            sx={{ flexShrink: 0, width: { xs: '100%', sm: 'auto' } }}
+          >
             <ButtonBarCode
               id={mail.code ?? mail._id}
               trigger="button"
               fullWidth={narrow}
             />
-          </Box>
+            <CopyMailWhatsAppButton
+              mailId={mail._id}
+              code={mail.code}
+              statusLabel={statusChip.label}
+              storeName={mail.store?.name}
+              fullWidth={narrow}
+            />
+          </Stack>
         </Box>
       </CardContent>
     </Card>

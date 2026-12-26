@@ -85,6 +85,8 @@ export interface RegisterMailData {
   branchId?: string
   /** Sucursal de destino, distinta a la de origen, en la misma tienda. */
   transferToBranchId?: string
+  /** Permite crear otro correo al mismo RUT el mismo día, tras confirmación. */
+  allowDuplicate?: boolean
   /**
    * `onlyReceptor`: mismo flujo que un usuario (emisor = sesión, solo `toRut`).
    * Necesario si el emisor es admin para no exigir `fromUserId`/`toUserId`.
